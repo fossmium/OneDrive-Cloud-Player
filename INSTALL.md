@@ -30,8 +30,4 @@ The project explicitly disables nullable reference types to match UWP's C# 7.3 d
 
 The pinned UWP LibVLC package can encounter HTTPS certificate errors when opening OneDrive media URLs. A successful build and launch does not guarantee working media playback.
 
-## Create an installable package
-
-To create a package for distribution, select **Release**, clean the solution and go to **Project > Publish > Create App Packages**. Release package signing remains enabled and requires your own signing certificate.
-
 From there on, you can choose to deploy the built app packages locally, or sign them with your own certificate following [this guide](https://github.com/TimGels/OneDrive-Cloud-Player/wiki/Installing-the-self-signed-version-of-OneDrive-Cloud-Player).
