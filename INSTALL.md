@@ -1,6 +1,6 @@
 # Building and running OneDrive Cloud Player
 
-The app currently uses C#/XAML on UWP, Microsoft Graph and MSAL for OneDrive access, and LibVLC for playback. It has not been ported to WinUI 3.
+The app uses C#/XAML on UWP, Microsoft Graph and MSAL for OneDrive access, and LibVLC for playback.
 
 Use Visual Studio 2019 or 2022 with the UWP development tools and the Windows 10 SDK version 10.0.19041.0. Visual Studio 2022 has been verified for the Debug x64 build and local deployment. The project's minimum supported Windows version is 10.0.18362.0. The .NET SDK alone (`dotnet build` or `dotnet run`) does not provide the UWP build and deployment tools.
 
@@ -28,7 +28,7 @@ The project explicitly disables nullable reference types to match UWP's C# 7.3 d
 
 ### Playback limitation
 
-Build and startup have been verified, not media playback. The current source still passes OneDrive URLs directly to the pinned UWP LibVLC package. Earlier playback testing encountered HTTPS certificate rejection in that package. The Windows-based streaming fix is not present in this source tree and is outside this build/launch setup.
+The pinned UWP LibVLC package can encounter HTTPS certificate errors when opening OneDrive media URLs. A successful build and launch does not guarantee working media playback.
 
 ## Create an installable package
 
