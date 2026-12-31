@@ -1,288 +1,262 @@
-﻿using Microsoft.Extensions.DependencyInjection;
-using OneDrive_Cloud_Player.ViewModels;
 using System;
+using LibVLCSharp.Platforms.Windows;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Navigation;
+using OneDrive_Cloud_Player.Core.ViewModels;
+using OneDrive_Cloud_Player.Services;
 using Windows.System;
 using Windows.UI.Core;
-using Windows.UI.ViewManagement;
-using Windows.UI.Xaml;
-using Windows.UI.Xaml.Input;
-using Windows.UI.Xaml.Navigation;
 
 namespace OneDrive_Cloud_Player.Views
 {
-    /// <summary>
-    /// The page containing the video / media player.
-    /// </summary>
-    public partial class VideoPlayerPage
+    public sealed partial class VideoPlayerPage : ParamNavigationPage, IDisposable
     {
-        private readonly DispatcherTimer pointerMovementDispatcherTimer;
-        private bool isPointerOverMediaControl;
-        private bool isPointerOverVideoPlayerPage = true;
+        private readonly IServiceScope _scope;
+        private readonly DispatcherTimer _pointerMovementDispatcherTimer;
+        private readonly Win32CursorHelper _cursorHelper = new Win32CursorHelper();
+        private bool _isPointerOverMediaControl;
+        private bool _isPointerOverVideoPlayerPage = true;
+        private bool _isTrackFlyoutOpen;
+        private bool _disposed;
+
+        public WinUiLibVlcPlaybackService VlcPlayback { get; }
+        public VideoPlayerPageViewModel ViewModel { get; }
 
         public VideoPlayerPage()
         {
-            this.InitializeComponent();
-            var container = App.Current.Container;
-            DataContext = ActivatorUtilities.GetServiceOrCreateInstance(container, typeof(VideoPlayerPageViewModel));
+            _scope = App.Current.Services.CreateScope();
+            VlcPlayback = _scope.ServiceProvider.GetRequiredService<WinUiLibVlcPlaybackService>();
+            ViewModel = _scope.ServiceProvider.GetRequiredService<VideoPlayerPageViewModel>();
+
+            InitializeComponent();
+            DataContext = ViewModel;
 
             SeekBar.AddHandler(PointerPressedEvent, new PointerEventHandler(SeekBar_PointerPressed), true);
 
-            //Create a dispatch timer with interval.
-            pointerMovementDispatcherTimer = new DispatcherTimer();
-            pointerMovementDispatcherTimer.Tick += PointerMovementDispatcherTimer_Tick;
-            pointerMovementDispatcherTimer.Interval = new TimeSpan(0, 0, 2);
-            pointerMovementDispatcherTimer.Start();
+            _pointerMovementDispatcherTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(2)
+            };
+            _pointerMovementDispatcherTimer.Tick += PointerMovementDispatcherTimer_Tick;
+            _pointerMovementDispatcherTimer.Start();
         }
 
-        /// <summary>
-        /// When user clicks it needs to set the IsSeeking boolean to true.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
+        private void VideoView_Initialized(object sender, InitializedEventArgs e)
+        {
+            _ = ViewModel.InitializePlaybackAsync(e.SwapChainOptions);
+        }
+
         private void SeekBar_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
-            ((VideoPlayerPageViewModel)(this.DataContext)).IsSeeking = true;
+            ViewModel.IsSeeking = true;
         }
 
-        /// <summary>
-        /// When the user releases the click is needs to set the IsSeeking boolean to false.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
         private void SeekBar_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
         {
-            ((VideoPlayerPageViewModel)(this.DataContext)).IsSeeking = false;
+            ViewModel.IsSeeking = false;
+            if (ViewModel.SeekedCommand.CanExecute(null))
+            {
+                ViewModel.SeekedCommand.Execute(null);
+            }
         }
 
-        /// <summary>
-        /// Gets called when a pointer enters the media control grid of the mediaplayer.
-        /// </summary>
+        private void SeekBar_ManipulationStarted(object sender, ManipulationStartedRoutedEventArgs e)
+        {
+            ViewModel.StartedDraggingThumb();
+        }
+
+        private void SeekBar_ManipulationCompleted(object sender, ManipulationCompletedRoutedEventArgs e)
+        {
+            ViewModel.StoppedDraggingThumb();
+        }
+
         private void MediaControlGrid_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            isPointerOverMediaControl = true;
+            _isPointerOverMediaControl = true;
         }
 
-        /// <summary>
-        /// Gets called when a pointer exits the media control grid of the mediaplayer.
-        /// </summary>
         private void MediaControlGrid_PointerExited(object sender, PointerRoutedEventArgs e)
         {
-            isPointerOverMediaControl = false;
+            _isPointerOverMediaControl = false;
         }
 
-        /// <summary>
-        /// Gets called when a pointer enters the videoplayer page.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
         private void Grid_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            isPointerOverVideoPlayerPage = true;
+            _isPointerOverVideoPlayerPage = true;
         }
 
-        /// <summary>
-        /// Gets called when a pointer exits the videoplayer page.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
         private void Grid_PointerExited(object sender, PointerRoutedEventArgs e)
         {
-            isPointerOverVideoPlayerPage = false;
+            _isPointerOverVideoPlayerPage = false;
+            _cursorHelper.Show();
         }
 
-        /// <summary>
-        /// Gets called when a pointer enters the previous media button.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
         private void PreviousMediaButton_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            isPointerOverMediaControl = true;
+            _isPointerOverMediaControl = true;
         }
 
-        /// <summary>
-        /// Gets called when a pointer exits the previous media button.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
         private void PreviousMediaButton_PointerExited(object sender, PointerRoutedEventArgs e)
         {
-            isPointerOverMediaControl = false;
+            _isPointerOverMediaControl = false;
         }
 
-        /// <summary>
-        /// Gets called when a pointer enters the next media button.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
         private void NextMediaButton_PointerEntered(object sender, PointerRoutedEventArgs e)
         {
-            isPointerOverMediaControl = true;
+            _isPointerOverMediaControl = true;
         }
 
-        /// <summary>
-        /// Gets called when a pointer exits the next media button.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
         private void NextMediaButton_PointerExited(object sender, PointerRoutedEventArgs e)
         {
-            isPointerOverMediaControl = false;
+            _isPointerOverMediaControl = false;
         }
 
-        /// <summary>
-        /// Gets called when a pointer moves across the mediaplayer.
-        /// </summary>
         private void Grid_PointerMoved(object sender, PointerRoutedEventArgs e)
         {
-            Window.Current.CoreWindow.PointerCursor = new CoreCursor(CoreCursorType.Arrow, 0);
+            _cursorHelper.Show();
             if (OnScreenControls.Visibility == Visibility.Collapsed)
             {
                 OnScreenControls.Visibility = Visibility.Visible;
             }
-            pointerMovementDispatcherTimer.Start();
+
+            _pointerMovementDispatcherTimer.Start();
         }
 
-        /// <summary>
-        /// Gets called when the dispatcher event fires of the pointer movement.
-        /// It collapses the mediaplayer control grid on certain conditions.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
-        private void PointerMovementDispatcherTimer_Tick(object sender, object e)
+        private void PointerMovementDispatcherTimer_Tick(object? sender, object e)
         {
-            if (!isPointerOverMediaControl)
+            if (!_isPointerOverMediaControl && !_isTrackFlyoutOpen)
             {
                 OnScreenControls.Visibility = Visibility.Collapsed;
 
-                // Only hide the cursor when it is over the videoplayer page.
-                if (isPointerOverVideoPlayerPage)
+                if (_isPointerOverVideoPlayerPage)
                 {
-                    Window.Current.CoreWindow.PointerCursor = null;
+                    _cursorHelper.Hide();
                 }
             }
-            pointerMovementDispatcherTimer.Stop();
+
+            _pointerMovementDispatcherTimer.Stop();
         }
 
-        /// <summary>
-        /// Switch to fullscreen mode and vice versa.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
         private void SwitchFullscreenModeButton_Click(object sender, RoutedEventArgs e)
         {
-            SwitchFullscreenMode();
+            App.Current.MainWindow.ToggleFullScreen();
         }
 
-        /// <summary>
-        /// Switches the screen from windowed mode to fullscreen and vice versa.
-        /// </summary>
-        private void SwitchFullscreenMode()
+        private void RootFrame_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
         {
-            ApplicationView view = ApplicationView.GetForCurrentView();
+            CoreVirtualKeyStates shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
+            bool shiftDown = shift.HasFlag(CoreVirtualKeyStates.Down);
 
-            if (view.IsFullScreenMode)
+            if (!shiftDown)
             {
-                ExitFullscreenMode();
+                switch (e.Key)
+                {
+                    case VirtualKey.F:
+                        App.Current.MainWindow.ToggleFullScreen();
+                        e.Handled = true;
+                        break;
+                    case VirtualKey.Escape:
+                        App.Current.MainWindow.ExitFullScreen();
+                        e.Handled = true;
+                        break;
+                    case VirtualKey.Space:
+                        if (FocusManager.GetFocusedElement(XamlRoot) is not Button)
+                        {
+                            ViewModel.ChangePlayingState();
+                            e.Handled = true;
+                        }
+                        break;
+                    case VirtualKey.Left:
+                        ViewModel.SeekBackward(5000);
+                        e.Handled = true;
+                        break;
+                    case VirtualKey.Right:
+                        ViewModel.SeekForward(5000);
+                        e.Handled = true;
+                        break;
+                    case VirtualKey.J:
+                        ViewModel.SeekBackward(10000);
+                        e.Handled = true;
+                        break;
+                    case VirtualKey.L:
+                        ViewModel.SeekForward(10000);
+                        e.Handled = true;
+                        break;
+                }
             }
             else
             {
-                EnterFullscreenMode();
+                switch (e.Key)
+                {
+                    case VirtualKey.N:
+                        _ = ViewModel.PlayNextVideoAsync();
+                        e.Handled = true;
+                        break;
+                    case VirtualKey.P:
+                        _ = ViewModel.PlayPreviousVideoAsync();
+                        e.Handled = true;
+                        break;
+                }
             }
         }
 
-        /// <summary>
-        /// Enter fullscreen mode.
-        /// </summary>
-        private void EnterFullscreenMode()
-        {
-            ApplicationView view = ApplicationView.GetForCurrentView();
-            if (view.TryEnterFullScreenMode())
-            {
-                ApplicationView.GetForCurrentView().FullScreenSystemOverlayMode = FullScreenSystemOverlayMode.Minimal;
-            }
-        }
-
-        /// <summary>
-        /// Leave fullscreen mode if currently in fullscreen mode.
-        /// </summary>
-        private void ExitFullscreenMode()
-        {
-            ApplicationView view = ApplicationView.GetForCurrentView();
-            if (view.IsFullScreenMode)
-            {
-                view.ExitFullScreenMode();
-                ApplicationView.PreferredLaunchWindowingMode = ApplicationViewWindowingMode.Auto;
-                // The SizeChanged event will be raised when the exitfrom full-screen
-                // mode is complete.
-            }
-        }
-
-        /// <summary>
-        /// Gets called when a user presses down a key on the videoplayer page.
-        /// When the key is not listed in the switch case, it calls the viewmodel
-        /// to handle the key event.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="keyEvent"></param>
-        void VideoPlayerPage_KeyDown(CoreWindow sender, KeyEventArgs keyEvent)
-        {
-            var viewModel = (VideoPlayerPageViewModel)DataContext;
-
-            switch (keyEvent.VirtualKey)
-            {
-                case VirtualKey.F:
-                    SwitchFullscreenMode();
-                    break;
-                case VirtualKey.Escape:
-                    ExitFullscreenMode();
-                    break;
-                default:
-                    // Pass the key event to the view model.
-                    if (viewModel.KeyDownEventCommand.CanExecute(null))
-                    {
-                        viewModel.KeyDownEventCommand.Execute(keyEvent);
-                    }
-                    break;
-            }
-        }
-
-        /// <summary>
-        /// Executes after the user navigates to this page. This is used to add an
-        /// event handler for the keydown event on this page.
-        /// </summary>
-        /// <param name="e"></param>
         protected override void OnNavigatedTo(NavigationEventArgs e)
         {
-            Window.Current.CoreWindow.KeyDown += VideoPlayerPage_KeyDown;
-
             base.OnNavigatedTo(e);
+            App.Current.MainWindow.NavigationFrame.PreviewKeyDown += RootFrame_PreviewKeyDown;
         }
 
-        /// <summary>
-        /// Executes before the user navigates away from this page. This is used to
-        /// remove an event handler for the keydown event on this page, and exit out
-        /// of fullscreen if the app is still in fullscreen mode.
-        /// </summary>
-        /// <param name="e"></param>
         protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
         {
-            ExitFullscreenMode();
-
-            pointerMovementDispatcherTimer.Tick -= PointerMovementDispatcherTimer_Tick;
-            Window.Current.CoreWindow.KeyDown -= VideoPlayerPage_KeyDown;
-
+            CleanupPageResources();
             base.OnNavigatingFrom(e);
         }
 
-        /// <summary>
-        /// Hide the subtitle audio track selector flyout when an item inside of it is clicked.
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
-        private void SubtitleAudioTrackSelector_ItemClicked(object sender, EventArgs e)
+        protected override void OnNavigatedFrom(NavigationEventArgs e)
+        {
+            base.OnNavigatedFrom(e);
+            Dispose();
+        }
+
+        private void SubtitleAudioTrackSelector_ItemClicked(object? sender, EventArgs e)
         {
             AudioSubtitleSelectorFlyout.Hide();
+        }
+
+        private void AudioSubtitleSelectorFlyout_Opened(object? sender, object e)
+        {
+            _isTrackFlyoutOpen = true;
+        }
+
+        private void AudioSubtitleSelectorFlyout_Closed(object? sender, object e)
+        {
+            _isTrackFlyoutOpen = false;
+            _pointerMovementDispatcherTimer.Start();
+        }
+
+        private void CleanupPageResources()
+        {
+            _cursorHelper.Show();
+            App.Current.MainWindow.ExitFullScreen();
+            _pointerMovementDispatcherTimer.Stop();
+            _pointerMovementDispatcherTimer.Tick -= PointerMovementDispatcherTimer_Tick;
+            App.Current.MainWindow.NavigationFrame.PreviewKeyDown -= RootFrame_PreviewKeyDown;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            CleanupPageResources();
+            _scope.Dispose();
         }
     }
 }

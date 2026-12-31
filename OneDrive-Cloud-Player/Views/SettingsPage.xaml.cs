@@ -1,17 +1,15 @@
-﻿using Microsoft.Extensions.DependencyInjection;
-using OneDrive_Cloud_Player.ViewModels;
-using Windows.UI.Xaml.Controls;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Xaml.Controls;
+using OneDrive_Cloud_Player.Core.ViewModels;
 
 namespace OneDrive_Cloud_Player.Views
 {
     public sealed partial class SettingsPage : Page
     {
-
         public SettingsPage()
         {
-            this.InitializeComponent();
-            var container = App.Current.Container;
-            DataContext = ActivatorUtilities.GetServiceOrCreateInstance(container, typeof(SettingsPageViewModel));
+            InitializeComponent();
+            DataContext = App.Current.Services.GetRequiredService<SettingsPageViewModel>();
         }
     }
 }
