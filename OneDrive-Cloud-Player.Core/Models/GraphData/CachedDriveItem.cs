@@ -1,4 +1,4 @@
-using Newtonsoft.Json;
+using System.Text.Json.Serialization;
 
 namespace OneDrive_Cloud_Player.Core.Models.GraphData;
 
@@ -7,24 +7,40 @@ namespace OneDrive_Cloud_Player.Core.Models.GraphData;
 /// </summary>
 public class CachedDriveItem
 {
-    [JsonProperty("itemId")]
-    public string ItemId { get; set; } = string.Empty;
+    private string _itemId = string.Empty;
+    private string _parentItemId = string.Empty;
+    private string _name = string.Empty;
 
-    [JsonProperty("parentItemId")]
-    public string ParentItemId { get; set; } = string.Empty;
+    [JsonPropertyName("itemId")]
+    public string ItemId
+    {
+        get => _itemId;
+        set => _itemId = value ?? string.Empty;
+    }
 
-    [JsonProperty("isFolder")]
+    [JsonPropertyName("parentItemId")]
+    public string ParentItemId
+    {
+        get => _parentItemId;
+        set => _parentItemId = value ?? string.Empty;
+    }
+
+    [JsonPropertyName("isFolder")]
     public bool IsFolder { get; set; }
 
-    [JsonProperty("name")]
-    public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("name")]
+    public string Name
+    {
+        get => _name;
+        set => _name = value ?? string.Empty;
+    }
 
-    [JsonProperty("size")]
+    [JsonPropertyName("size")]
     public long? Size { get; set; }
 
-    [JsonProperty("childCount")]
+    [JsonPropertyName("childCount")]
     public int? ChildCount { get; set; }
 
-    [JsonProperty("mimeType")]
+    [JsonPropertyName("mimeType")]
     public string? MimeType { get; set; }
 }

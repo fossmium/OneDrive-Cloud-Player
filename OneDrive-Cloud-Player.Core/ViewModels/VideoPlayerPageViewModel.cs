@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Timers;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Graph.Models;
+using Microsoft.Kiota.Abstractions.Serialization;
 using OneDrive_Cloud_Player.Core.Abstractions;
 using OneDrive_Cloud_Player.Core.Models;
 using OneDrive_Cloud_Player.Core.Models.GraphData;
@@ -405,14 +407,19 @@ public class VideoPlayerPageViewModel : ObservableObject, IDisposable, INavigabl
 
     private async Task<string?> RetrieveDownloadUrlAsync(MediaWrapper mediaWrapper)
     {
-        Microsoft.Graph.DriveItem driveItem = await _graph.GetItemInformationAsync(
+        DriveItem? driveItem = await _graph.GetItemInformationAsync(
             mediaWrapper.DriveId,
             mediaWrapper.CachedDriveItem.ItemId);
 
-        if (driveItem.AdditionalData is not null
+        if (driveItem?.AdditionalData is not null
             && driveItem.AdditionalData.TryGetValue("@microsoft.graph.downloadUrl", out object? urlObj))
         {
-            return urlObj as string;
+            return urlObj switch
+            {
+                string url => url,
+                UntypedString untypedUrl => untypedUrl.GetValue(),
+                _ => null
+            };
         }
 
         return null;

@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using Microsoft.Graph;
-using Newtonsoft.Json;
+using System.Text.Json;
+using Microsoft.Graph.Models;
 using OneDrive_Cloud_Player.Core.Abstractions;
 using OneDrive_Cloud_Player.Core.Models.GraphData;
 
@@ -11,6 +11,10 @@ public class CacheHelper
     private readonly record struct DirtyFolderKey(string UserId, string DriveId, string DriveRootId, string ParentItemId);
 
     private const string CacheFileName = "graphcache.json";
+    private static readonly JsonSerializerOptions CacheJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
 
     private readonly IGraphService _graph;
     private readonly IGraphAuthService _auth;
@@ -127,7 +131,7 @@ public class CacheHelper
 
         try
         {
-            List<OneDriveCache>? deserialized = JsonConvert.DeserializeObject<List<OneDriveCache>>(jsonGraphCache);
+            List<OneDriveCache>? deserialized = JsonSerializer.Deserialize<List<OneDriveCache>>(jsonGraphCache, CacheJsonOptions);
             if (deserialized is not null)
             {
                 lock (_cacheLock)
@@ -171,7 +175,7 @@ public class CacheHelper
                 List<OneDriveCache>? diskCaches = TryDeserializeCache(existingJson);
                 if (diskCaches is null)
                 {
-                    return JsonConvert.SerializeObject(localSnapshot, Formatting.None);
+                    return JsonSerializer.Serialize(localSnapshot, CacheJsonOptions);
                 }
 
                 if (dirtyDriveListUsers.Count == 0 && dirtyParentFolders.Count == 0)
@@ -180,7 +184,7 @@ public class CacheHelper
                 }
 
                 MergeDirtyEntriesIntoDiskCache(diskCaches, localSnapshot, dirtyDriveListUsers, dirtyParentFolders);
-                return JsonConvert.SerializeObject(diskCaches, Formatting.None);
+                return JsonSerializer.Serialize(diskCaches, CacheJsonOptions);
             }).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -218,7 +222,7 @@ public class CacheHelper
 
         try
         {
-            return JsonConvert.DeserializeObject<List<OneDriveCache>>(json);
+            return JsonSerializer.Deserialize<List<OneDriveCache>>(json, CacheJsonOptions);
         }
         catch (JsonException ex)
         {
@@ -448,12 +452,14 @@ public class CacheHelper
 
     public async Task<List<CachedDrive>> GetDrivesFromGraphAsync()
     {
-        List<DriveItem> localDriveList = new()
+        List<DriveItem> localDriveList = new();
+        DriveItem? rootDrive = await _graph.GetUserRootDriveAsync().ConfigureAwait(false);
+        if (rootDrive is not null)
         {
-            await _graph.GetUserRootDriveAsync().ConfigureAwait(false)
-        };
+            localDriveList.Add(rootDrive);
+        }
 
-        IDriveSharedWithMeCollectionPage sharedDrivesCollection = await _graph.GetSharedDrivesAsync().ConfigureAwait(false);
+        IReadOnlyList<DriveItem> sharedDrivesCollection = await _graph.GetSharedDrivesAsync().ConfigureAwait(false);
         foreach (DriveItem drive in sharedDrivesCollection)
         {
             if (drive.Folder is not null)
@@ -578,14 +584,14 @@ public class CacheHelper
 
     public async Task<List<CachedDriveItem>?> GetDriveChildrenFromGraphAsync(string selectedDriveId, string itemId)
     {
-        IDriveItemChildrenCollectionPage? page = await _graph.GetChildrenOfItemAsync(selectedDriveId, itemId).ConfigureAwait(false);
-        if (page is null)
+        IReadOnlyList<DriveItem>? items = await _graph.GetChildrenOfItemAsync(selectedDriveId, itemId).ConfigureAwait(false);
+        if (items is null)
         {
             return null;
         }
 
         List<CachedDriveItem> driveChildren = new();
-        foreach (DriveItem graphDriveItem in page)
+        foreach (DriveItem graphDriveItem in items)
         {
             CachedDriveItem? convertedItem = ConvertGraphItem(graphDriveItem);
             if (convertedItem is not null)
@@ -681,14 +687,14 @@ public class CacheHelper
 
     public async Task<List<CachedDriveItem>?> GetItemChildrenFromGraphAsync(string driveId, string itemId)
     {
-        IDriveItemChildrenCollectionPage? page = await _graph.GetChildrenOfItemAsync(driveId, itemId).ConfigureAwait(false);
-        if (page is null)
+        IReadOnlyList<DriveItem>? items = await _graph.GetChildrenOfItemAsync(driveId, itemId).ConfigureAwait(false);
+        if (items is null)
         {
             return null;
         }
 
         List<CachedDriveItem> childrenFromItem = new();
-        foreach (DriveItem graphItem in page)
+        foreach (DriveItem graphItem in items)
         {
             CachedDriveItem? convertedItem = ConvertGraphItem(graphItem);
             if (convertedItem is not null)

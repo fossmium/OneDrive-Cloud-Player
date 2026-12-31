@@ -1,5 +1,6 @@
 using System.Diagnostics;
-using Newtonsoft.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using OneDrive_Cloud_Player.Core.Abstractions;
 
 namespace OneDrive_Cloud_Player.Core.Services;
@@ -10,6 +11,11 @@ public class JsonSettingsService : ISettingsService, IDisposable
 
     private const string SettingsFileName = "settings.json";
     private const string LockFileName = "settings.json.lock";
+    private static readonly JsonSerializerOptions SerializerOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
 
     private readonly string _settingsFilePath;
     private readonly string _lockFilePath;
@@ -296,7 +302,7 @@ public class JsonSettingsService : ISettingsService, IDisposable
         try
         {
             string json = File.ReadAllText(_settingsFilePath);
-            SettingsData? parsed = JsonConvert.DeserializeObject<SettingsData>(json);
+            SettingsData? parsed = JsonSerializer.Deserialize<SettingsData>(json, SerializerOptions);
             if (parsed is not null)
             {
                 parsed.MediaVolume = Math.Clamp(parsed.MediaVolume, 0, 100);
@@ -335,7 +341,7 @@ public class JsonSettingsService : ISettingsService, IDisposable
         string tempPath = $"{_settingsFilePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            string json = JsonConvert.SerializeObject(data, Formatting.Indented);
+            string json = JsonSerializer.Serialize(data, SerializerOptions);
             File.WriteAllText(tempPath, json);
             const int maxReplaceAttempts = 5;
             for (int attempt = 1; ; attempt++)
@@ -389,10 +395,10 @@ public class JsonSettingsService : ISettingsService, IDisposable
 
     private sealed class SettingsData
     {
-        [JsonProperty("mediaVolume")]
+        [JsonPropertyName("mediaVolume")]
         public int MediaVolume { get; set; } = 100;
 
-        [JsonProperty("showDefaultSubtitles")]
+        [JsonPropertyName("showDefaultSubtitles")]
         public bool ShowDefaultSubtitles { get; set; } = true;
     }
 }

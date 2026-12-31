@@ -1,4 +1,4 @@
-using Microsoft.Graph;
+using Microsoft.Graph.Models;
 using OneDrive_Cloud_Player.Core.Abstractions;
 using OneDrive_Cloud_Player.Core.Models.GraphData;
 using OneDrive_Cloud_Player.Core.Services;
@@ -21,9 +21,9 @@ public class CacheHelperTests : IDisposable
         CacheHelper helper = CreateCacheHelper();
 
         DriveItem folder = new() { Id = "f1", Name = "Movies", Folder = new Folder { ChildCount = 3 } };
-        DriveItem mp4 = new() { Id = "v1", Name = "clip.mp4", Size = 2048, File = new Microsoft.Graph.File { MimeType = "video/mp4" } };
-        DriveItem mkv = new() { Id = "v2", Name = "anime.mkv", Size = 4096, File = new Microsoft.Graph.File { MimeType = "application/octet-stream" } };
-        DriveItem txt = new() { Id = "t1", Name = "notes.txt", Size = 128, File = new Microsoft.Graph.File { MimeType = "text/plain" } };
+        DriveItem mp4 = new() { Id = "v1", Name = "clip.mp4", Size = 2048, File = new FileObject { MimeType = "video/mp4" } };
+        DriveItem mkv = new() { Id = "v2", Name = "anime.mkv", Size = 4096, File = new FileObject { MimeType = "application/octet-stream" } };
+        DriveItem txt = new() { Id = "t1", Name = "notes.txt", Size = 128, File = new FileObject { MimeType = "text/plain" } };
 
         CachedDriveItem? folderResult = helper.ConvertGraphItem(folder);
         CachedDriveItem? mp4Result = helper.ConvertGraphItem(mp4);
@@ -123,7 +123,7 @@ public class CacheHelperTests : IDisposable
     [Fact]
     public async Task GetCachedChildrenFromDriveAsync_UpdatesLiveDriveAfterConcurrentRefresh_AndReturnsSeparateList()
     {
-        TaskCompletionSource<IDriveItemChildrenCollectionPage?> childrenFetchGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<IReadOnlyList<DriveItem>?> childrenFetchGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         FakeGraphService graph = new()
         {
             RootDrive = new DriveItem
@@ -149,14 +149,16 @@ public class CacheHelperTests : IDisposable
         // Replace the cached CachedDrive instance while children fetch is in flight.
         await helper.UpdateDriveCacheAsync();
 
-        DriveItemChildrenCollectionPage page = new();
-        page.Add(new DriveItem
-        {
-            Id = "vid-1",
-            Name = "clip.mp4",
-            Size = 512,
-            File = new Microsoft.Graph.File { MimeType = "video/mp4" }
-        });
+        List<DriveItem> page =
+        [
+            new DriveItem
+            {
+                Id = "vid-1",
+                Name = "clip.mp4",
+                Size = 512,
+                File = new FileObject { MimeType = "video/mp4" }
+            }
+        ];
         childrenFetchGate.SetResult(page);
 
         List<CachedDriveItem>? returned = await fetchTask;
@@ -174,7 +176,7 @@ public class CacheHelperTests : IDisposable
     {
         FakeGraphService graph = new()
         {
-            ChildrenFactory = (_, _) => Task.FromResult<IDriveItemChildrenCollectionPage?>(null)
+            ChildrenFactory = (_, _) => Task.FromResult<IReadOnlyList<DriveItem>?>(null)
         };
         CacheHelper helper = CreateCacheHelper(graph);
         await helper.InitializeAsync(hasAlreadyLoggedIn: false);
@@ -252,14 +254,16 @@ public class CacheHelperTests : IDisposable
         // Occupy graphcache.json with a directory so File.Move fails with IOException/UnauthorizedAccessException.
         System.IO.Directory.CreateDirectory(Path.Combine(_tempDir, "graphcache.json"));
 
-        DriveItemChildrenCollectionPage page = new();
-        page.Add(new DriveItem
-        {
-            Id = "vid-1",
-            Name = "clip.mp4",
-            Size = 512,
-            File = new Microsoft.Graph.File { MimeType = "video/mp4" }
-        });
+        List<DriveItem> page =
+        [
+            new DriveItem
+            {
+                Id = "vid-1",
+                Name = "clip.mp4",
+                Size = 512,
+                File = new FileObject { MimeType = "video/mp4" }
+            }
+        ];
 
         FakeGraphService graph = new()
         {
@@ -269,7 +273,7 @@ public class CacheHelperTests : IDisposable
                 Folder = new Folder { ChildCount = 1 },
                 ParentReference = new ItemReference { DriveId = "drive-1" }
             },
-            ChildrenFactory = (_, _) => Task.FromResult<IDriveItemChildrenCollectionPage?>(page)
+            ChildrenFactory = (_, _) => Task.FromResult<IReadOnlyList<DriveItem>?>(page)
         };
 
         CacheHelper helper = CreateCacheHelper(graph);
@@ -314,7 +318,7 @@ public class CacheHelperTests : IDisposable
             },
             ChildrenFactory = (_, itemId) =>
             {
-                DriveItemChildrenCollectionPage page = new();
+                List<DriveItem> page = new();
                 if (itemId == "folder-a")
                 {
                     page.Add(new DriveItem
@@ -322,19 +326,19 @@ public class CacheHelperTests : IDisposable
                         Id = "vid-a2",
                         Name = "a2.mp4",
                         Size = 100,
-                        File = new Microsoft.Graph.File { MimeType = "video/mp4" },
+                        File = new FileObject { MimeType = "video/mp4" },
                         ParentReference = new ItemReference { Id = "folder-a" }
                     });
                 }
 
-                return Task.FromResult<IDriveItemChildrenCollectionPage?>(page);
+                return Task.FromResult<IReadOnlyList<DriveItem>?>(page);
             }
         };
         FakeGraphService graphB = new()
         {
             ChildrenFactory = (_, itemId) =>
             {
-                DriveItemChildrenCollectionPage page = new();
+                List<DriveItem> page = new();
                 if (itemId == "folder-b")
                 {
                     page.Add(new DriveItem
@@ -342,12 +346,12 @@ public class CacheHelperTests : IDisposable
                         Id = "vid-b1",
                         Name = "b1.mp4",
                         Size = 200,
-                        File = new Microsoft.Graph.File { MimeType = "video/mp4" },
+                        File = new FileObject { MimeType = "video/mp4" },
                         ParentReference = new ItemReference { Id = "folder-b" }
                     });
                 }
 
-                return Task.FromResult<IDriveItemChildrenCollectionPage?>(page);
+                return Task.FromResult<IReadOnlyList<DriveItem>?>(page);
             }
         };
         FakeGraphService graphUser2 = new()
@@ -405,6 +409,56 @@ public class CacheHelperTests : IDisposable
         Assert.Equal("drive-2", savedDrive2.DriveId);
     }
 
+    [Fact]
+    public async Task ReadGraphCacheAsync_LoadsLegacyNewtonsoftCacheWithNullableFields()
+    {
+        const string legacyJson = """
+            [
+              {
+                "userId": "user-123",
+                "drives": [
+                  {
+                    "driveId": "d1",
+                    "id": "root-1",
+                    "driveName": "Your Drive",
+                    "ownerName": null,
+                    "isSharedFolder": false,
+                    "childrenCount": 2,
+                    "items": [
+                      {
+                        "itemId": "i1",
+                        "parentItemId": "root-1",
+                        "isFolder": false,
+                        "name": "episode.mkv",
+                        "size": 123456,
+                        "childCount": null,
+                        "mimeType": "application/octet-stream"
+                      }
+                    ]
+                  },
+                  {
+                    "driveId": "d2",
+                    "id": "root-2",
+                    "driveName": "Shared",
+                    "isSharedFolder": true,
+                    "items": null
+                  }
+                ]
+              }
+            ]
+            """;
+
+        await System.IO.File.WriteAllTextAsync(Path.Combine(_tempDir, "graphcache.json"), legacyJson);
+
+        CacheHelper helper = CreateCacheHelper(userId: "user-123");
+        await helper.InitializeAsync(hasAlreadyLoggedIn: false);
+
+        Assert.NotNull(helper.CurrentUserCache);
+        Assert.Equal(2, helper.CurrentUserCache.Drives.Count);
+        Assert.Equal("episode.mkv", Assert.Single(helper.CurrentUserCache.Drives[0].ItemList).Name);
+        Assert.Empty(helper.CurrentUserCache.Drives[1].ItemList);
+    }
+
     private CacheHelper CreateCacheHelper(FakeGraphService? graph = null, string userId = "user-123")
         => new(graph ?? new FakeGraphService(), new FakeAuthService(userId), new JsonHandler(_tempDir));
 
@@ -428,24 +482,24 @@ public class CacheHelperTests : IDisposable
 
     private sealed class FakeGraphService : IGraphService
     {
-        public DriveItem RootDrive { get; set; } = new()
+        public DriveItem? RootDrive { get; set; } = new()
         {
             Id = "root-id",
             Folder = new Folder { ChildCount = 0 },
             ParentReference = new ItemReference { DriveId = "drive-1" }
         };
 
-        public Func<string, string, Task<IDriveItemChildrenCollectionPage?>>? ChildrenFactory { get; set; }
+        public Func<string, string, Task<IReadOnlyList<DriveItem>?>>? ChildrenFactory { get; set; }
 
-        public Task<Drive> GetDriveInformationAsync(string driveId) => throw new NotImplementedException();
-        public Task<User> GetOneDriveUserInformationAsync() => throw new NotImplementedException();
-        public Task<IDriveItemChildrenCollectionPage?> GetChildrenOfItemAsync(string driveId, string itemId)
+        public Task<Drive?> GetDriveInformationAsync(string driveId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<User?> GetOneDriveUserInformationAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<DriveItem>?> GetChildrenOfItemAsync(string driveId, string itemId, CancellationToken cancellationToken = default)
             => ChildrenFactory is not null
                 ? ChildrenFactory(driveId, itemId)
-                : Task.FromResult<IDriveItemChildrenCollectionPage?>(null);
-        public Task<DriveItem> GetUserRootDriveAsync() => Task.FromResult(RootDrive);
-        public Task<IDriveSharedWithMeCollectionPage> GetSharedDrivesAsync() => Task.FromResult<IDriveSharedWithMeCollectionPage>(new DriveSharedWithMeCollectionPage());
-        public Task<Stream> GetOneDriveOwnerPhotoAsync() => throw new NotImplementedException();
-        public Task<DriveItem> GetItemInformationAsync(string driveId, string itemId) => throw new NotImplementedException();
+                : Task.FromResult<IReadOnlyList<DriveItem>?>(null);
+        public Task<DriveItem?> GetUserRootDriveAsync(CancellationToken cancellationToken = default) => Task.FromResult(RootDrive);
+        public Task<IReadOnlyList<DriveItem>> GetSharedDrivesAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<DriveItem>>(Array.Empty<DriveItem>());
+        public Task<Stream?> GetOneDriveOwnerPhotoAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<DriveItem?> GetItemInformationAsync(string driveId, string itemId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
     }
 }

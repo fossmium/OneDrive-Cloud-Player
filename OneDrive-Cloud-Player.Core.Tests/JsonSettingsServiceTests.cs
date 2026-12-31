@@ -52,6 +52,23 @@ public class JsonSettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public void ExistingLegacySettingsJson_LoadsWithCaseInsensitiveKeysAndDefaultsForMissingFields()
+    {
+        File.WriteAllText(
+            Path.Combine(_tempDir, "settings.json"),
+            """
+            {
+              "MediaVolume": 33
+            }
+            """);
+
+        using JsonSettingsService service = new(_tempDir);
+
+        Assert.Equal(33, service.MediaVolume);
+        Assert.True(service.ShowDefaultSubtitles);
+    }
+
+    [Fact]
     public void LegacySettingsProvider_ImportsOnceWhenFileDoesNotExist()
     {
         int providerCalls = 0;

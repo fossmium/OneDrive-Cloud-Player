@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Microsoft.Graph;
+using Microsoft.Graph.Models;
 using OneDrive_Cloud_Player.Core.Abstractions;
 using OneDrive_Cloud_Player.Core.Models;
 using OneDrive_Cloud_Player.Core.Models.GraphData;
@@ -138,8 +138,12 @@ public class MainPageViewModel : ObservableObject
     {
         try
         {
-            User user = await _graph.GetOneDriveUserInformationAsync();
-            _dispatcher.Enqueue(() => CurrentUsername = "Hi, " + user.GivenName);
+            User? user = await _graph.GetOneDriveUserInformationAsync();
+            string? displayName = !string.IsNullOrWhiteSpace(user?.GivenName) ? user.GivenName : user?.DisplayName;
+            if (!string.IsNullOrWhiteSpace(displayName))
+            {
+                _dispatcher.Enqueue(() => CurrentUsername = "Hi, " + displayName);
+            }
         }
         catch (Exception ex)
         {
@@ -148,15 +152,16 @@ public class MainPageViewModel : ObservableObject
 
         try
         {
-            await using Stream photoStream = await _graph.GetOneDriveOwnerPhotoAsync();
+            await using Stream? photoStream = await _graph.GetOneDriveOwnerPhotoAsync();
+            if (photoStream is null)
+            {
+                return;
+            }
+
             using MemoryStream ms = new();
             await photoStream.CopyToAsync(ms);
             byte[] bytes = ms.ToArray();
             _dispatcher.Enqueue(() => ProfileImageBytes = bytes);
-        }
-        catch (ServiceException)
-        {
-            // A user may not have a profile photo.
         }
         catch (Exception ex)
         {
