@@ -459,6 +459,58 @@ public class CacheHelperTests : IDisposable
         Assert.Empty(helper.CurrentUserCache.Drives[1].ItemList);
     }
 
+    [Fact]
+    public async Task UpdateDriveCacheAsync_PreservesExistingDrives_WhenRootLookupReturnsNull()
+    {
+        FakeGraphService graph = new()
+        {
+            RootDrive = null,
+            SharedDrives =
+            [
+                new DriveItem
+                {
+                    Id = "shared-1",
+                    Name = "Shared Folder",
+                    Folder = new Folder { ChildCount = 2 },
+                    RemoteItem = new RemoteItem
+                    {
+                        ParentReference = new ItemReference { DriveId = "remote-drive-1" }
+                    }
+                }
+            ]
+        };
+
+        CacheHelper helper = CreateCacheHelper(graph);
+        await helper.InitializeAsync(hasAlreadyLoggedIn: false);
+
+        CachedDrive personalDrive = new()
+        {
+            DriveId = "drive-1",
+            Id = "root-id",
+            DriveName = "Your Drive",
+            ItemList =
+            [
+                new CachedDriveItem { ItemId = "item-1", ParentItemId = "root-id", Name = "ep1.mkv" }
+            ]
+        };
+        helper.CurrentUserCache!.Drives.Add(personalDrive);
+        await helper.WriteGraphCacheAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => helper.UpdateDriveCacheAsync());
+
+        // Existing personal drive and its cached items must remain intact in memory and on disk.
+        CachedDrive preservedDrive = Assert.Single(helper.CurrentUserCache.Drives);
+        Assert.Equal("drive-1", preservedDrive.DriveId);
+        Assert.Equal("item-1", Assert.Single(preservedDrive.ItemList).ItemId);
+
+        await helper.WriteGraphCacheAsync();
+        CacheHelper verifier = CreateCacheHelper();
+        await verifier.InitializeAsync(hasAlreadyLoggedIn: false);
+        CachedDrive diskDrive = Assert.Single(verifier.CurrentUserCache!.Drives);
+        Assert.Equal("drive-1", diskDrive.DriveId);
+        Assert.Equal("item-1", Assert.Single(diskDrive.ItemList).ItemId);
+    }
+
     private CacheHelper CreateCacheHelper(FakeGraphService? graph = null, string userId = "user-123")
         => new(graph ?? new FakeGraphService(), new FakeAuthService(userId), new JsonHandler(_tempDir));
 
@@ -472,9 +524,11 @@ public class CacheHelperTests : IDisposable
 
     private sealed class FakeAuthService(string userId = "user-123") : IGraphAuthService
     {
+        public long CurrentSessionId => 1;
         public Task InitializeAsync() => Task.CompletedTask;
         public Task<bool> IsLoggedInAsync() => Task.FromResult(true);
         public Task<string?> GetAccessTokenAsync() => Task.FromResult<string?>("fake-token");
+        public Task<AuthTokenResult?> GetAccessTokenWithSessionAsync() => Task.FromResult<AuthTokenResult?>(new AuthTokenResult("fake-token", userId, CurrentSessionId));
         public Task<string?> AcquireTokenInteractiveAsync() => Task.FromResult<string?>("fake-token");
         public Task<string?> GetCurrentUserIdAsync() => Task.FromResult<string?>(userId);
         public Task SignOutAsync() => Task.CompletedTask;
@@ -489,6 +543,8 @@ public class CacheHelperTests : IDisposable
             ParentReference = new ItemReference { DriveId = "drive-1" }
         };
 
+        public IReadOnlyList<DriveItem> SharedDrives { get; set; } = Array.Empty<DriveItem>();
+
         public Func<string, string, Task<IReadOnlyList<DriveItem>?>>? ChildrenFactory { get; set; }
 
         public Task<Drive?> GetDriveInformationAsync(string driveId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
@@ -498,7 +554,7 @@ public class CacheHelperTests : IDisposable
                 ? ChildrenFactory(driveId, itemId)
                 : Task.FromResult<IReadOnlyList<DriveItem>?>(null);
         public Task<DriveItem?> GetUserRootDriveAsync(CancellationToken cancellationToken = default) => Task.FromResult(RootDrive);
-        public Task<IReadOnlyList<DriveItem>> GetSharedDrivesAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<DriveItem>>(Array.Empty<DriveItem>());
+        public Task<IReadOnlyList<DriveItem>> GetSharedDrivesAsync(CancellationToken cancellationToken = default) => Task.FromResult(SharedDrives);
         public Task<Stream?> GetOneDriveOwnerPhotoAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<DriveItem?> GetItemInformationAsync(string driveId, string itemId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
     }

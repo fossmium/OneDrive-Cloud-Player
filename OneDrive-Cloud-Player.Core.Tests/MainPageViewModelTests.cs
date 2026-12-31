@@ -240,9 +240,11 @@ public class MainPageViewModelTests : IDisposable
 
     private sealed class FakeAuthService : IGraphAuthService
     {
+        public long CurrentSessionId => 1;
         public Task InitializeAsync() => Task.CompletedTask;
         public Task<bool> IsLoggedInAsync() => Task.FromResult(true);
         public Task<string?> GetAccessTokenAsync() => Task.FromResult<string?>("fake-token");
+        public Task<AuthTokenResult?> GetAccessTokenWithSessionAsync() => Task.FromResult<AuthTokenResult?>(new AuthTokenResult("fake-token", "user-123", CurrentSessionId));
         public Task<string?> AcquireTokenInteractiveAsync() => Task.FromResult<string?>("fake-token");
         public Task<string?> GetCurrentUserIdAsync() => Task.FromResult<string?>("user-123");
         public Task SignOutAsync() => Task.CompletedTask;

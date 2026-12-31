@@ -29,10 +29,25 @@ public class GraphAuthHelper : IGraphAuthService
     private readonly IUiDispatcher? _uiDispatcher;
     private readonly string _cacheDirectory;
     private readonly SemaphoreSlim _initLock = new(1, 1);
+    private readonly object _sessionLock = new();
     private readonly Func<Task> _initializeCore;
     private readonly Func<Task<AuthenticationResult>> _acquireTokenSilentCore;
     private readonly Func<Task<AuthenticationResult>> _acquireTokenInteractiveCore;
     private bool _cacheInitialized;
+    private long _sessionVersion = 1;
+    private long _signOutVersion;
+    private string? _sessionUserId;
+
+    public long CurrentSessionId
+    {
+        get
+        {
+            lock (_sessionLock)
+            {
+                return _sessionVersion;
+            }
+        }
+    }
 
     public GraphAuthHelper(
         string? clientId = null,
@@ -52,8 +67,13 @@ public class GraphAuthHelper : IGraphAuthService
         _acquireTokenSilentCore = async () =>
         {
             IEnumerable<IAccount> accounts = await _publicClientApplication.GetAccountsAsync().ConfigureAwait(false);
+            string? expectedUserId = GetSessionUserId();
+            IAccount? account = expectedUserId is not null
+                ? accounts.FirstOrDefault(a => string.Equals(GetAccountUserId(a), expectedUserId, StringComparison.Ordinal))
+                  ?? accounts.FirstOrDefault()
+                : accounts.FirstOrDefault();
             return await _publicClientApplication
-                .AcquireTokenSilent(DefaultScopes, accounts.FirstOrDefault())
+                .AcquireTokenSilent(DefaultScopes, account)
                 .ExecuteAsync()
                 .ConfigureAwait(false);
         };
@@ -134,6 +154,7 @@ public class GraphAuthHelper : IGraphAuthService
             return false;
         }
 
+        (long sessionVersionBefore, long signOutVersionBefore) = CaptureSessionVersions();
         IEnumerable<IAccount> accounts = await _publicClientApplication.GetAccountsAsync().ConfigureAwait(false);
         IAccount? account = accounts.FirstOrDefault();
         if (account is null)
@@ -143,12 +164,12 @@ public class GraphAuthHelper : IGraphAuthService
 
         try
         {
-            await _publicClientApplication
+            AuthenticationResult result = await _publicClientApplication
                 .AcquireTokenSilent(DefaultScopes, account)
                 .WithForceRefresh(true)
                 .ExecuteAsync()
                 .ConfigureAwait(false);
-            return true;
+            return BindAuthenticationResult(result, isInteractive: false, sessionVersionBefore, signOutVersionBefore) is not null;
         }
         catch (Exception ex)
         {
@@ -158,28 +179,45 @@ public class GraphAuthHelper : IGraphAuthService
     }
 
     public async Task<string?> GetAccessTokenAsync()
+        => (await GetAccessTokenWithSessionAsync().ConfigureAwait(false))?.AccessToken;
+
+    public async Task<AuthTokenResult?> GetAccessTokenWithSessionAsync()
     {
         await InitializeAsync().ConfigureAwait(false);
+        (long sessionVersionBefore, long signOutVersionBefore) = CaptureSessionVersions();
 
-        AuthenticationResult? result = null;
         try
         {
-            result = await _acquireTokenSilentCore().ConfigureAwait(false);
+            AuthenticationResult silentResult = await _acquireTokenSilentCore().ConfigureAwait(false);
+            return BindAuthenticationResult(silentResult, isInteractive: false, sessionVersionBefore, signOutVersionBefore);
         }
         catch (MsalUiRequiredException ex)
         {
             Debug.WriteLine($"MsalUiRequiredException: {ex.Message}");
+            if (GetSignOutVersion() != signOutVersionBefore)
+            {
+                return null;
+            }
+
+            long interactiveSignOutVersionBefore = GetSignOutVersion();
             try
             {
-                result = await ExecuteInteractiveAsync().ConfigureAwait(false);
+                AuthenticationResult interactiveResult = await ExecuteInteractiveAsync().ConfigureAwait(false);
+                return BindAuthenticationResult(
+                    interactiveResult,
+                    isInteractive: true,
+                    sessionVersionBefore: null,
+                    interactiveSignOutVersionBefore);
             }
             catch (OperationCanceledException)
             {
                 Debug.WriteLine("Interactive token acquisition canceled.");
+                return null;
             }
             catch (MsalException msalEx)
             {
                 Debug.WriteLine($"Error acquiring token interactively: {msalEx}");
+                return null;
             }
         }
         catch (Exception ex)
@@ -187,18 +225,22 @@ public class GraphAuthHelper : IGraphAuthService
             Debug.WriteLine($"Error acquiring token silently: {ex}");
             return null;
         }
-
-        return result?.AccessToken;
     }
 
     public async Task<string?> AcquireTokenInteractiveAsync()
     {
         await InitializeAsync().ConfigureAwait(false);
+        long signOutVersionBefore = GetSignOutVersion();
 
         try
         {
             AuthenticationResult result = await ExecuteInteractiveAsync().ConfigureAwait(false);
-            return result?.AccessToken;
+            AuthTokenResult? bound = BindAuthenticationResult(
+                result,
+                isInteractive: true,
+                sessionVersionBefore: null,
+                signOutVersionBefore);
+            return bound?.AccessToken;
         }
         catch (OperationCanceledException)
         {
@@ -223,19 +265,26 @@ public class GraphAuthHelper : IGraphAuthService
     public async Task<string?> GetCurrentUserIdAsync()
     {
         await InitializeAsync().ConfigureAwait(false);
+        string? sessionUserId = GetSessionUserId();
+        if (!string.IsNullOrEmpty(sessionUserId))
+        {
+            return sessionUserId;
+        }
+
         if (_publicClientApplication is null)
         {
             return null;
         }
 
         IEnumerable<IAccount> accounts = await _publicClientApplication.GetAccountsAsync().ConfigureAwait(false);
-        IAccount? account = accounts.FirstOrDefault();
-        return account?.HomeAccountId?.ObjectId ?? account?.HomeAccountId?.Identifier;
+        return GetAccountUserId(accounts.FirstOrDefault());
     }
 
     public async Task SignOutAsync()
     {
         await InitializeAsync().ConfigureAwait(false);
+        AdvanceSessionForSignOut();
+
         if (_publicClientApplication is null)
         {
             return;
@@ -252,6 +301,97 @@ public class GraphAuthHelper : IGraphAuthService
             {
                 Debug.WriteLine($"Error while trying to sign out: {ex}");
             }
+        }
+
+        AdvanceSessionForSignOut();
+    }
+
+    private static string? GetAccountUserId(IAccount? account)
+        => account?.HomeAccountId?.ObjectId ?? account?.HomeAccountId?.Identifier;
+
+    private (long SessionVersion, long SignOutVersion) CaptureSessionVersions()
+    {
+        lock (_sessionLock)
+        {
+            return (_sessionVersion, _signOutVersion);
+        }
+    }
+
+    private long GetSignOutVersion()
+    {
+        lock (_sessionLock)
+        {
+            return _signOutVersion;
+        }
+    }
+
+    private string? GetSessionUserId()
+    {
+        lock (_sessionLock)
+        {
+            return _sessionUserId;
+        }
+    }
+
+    private void AdvanceSessionForSignOut()
+    {
+        lock (_sessionLock)
+        {
+            _signOutVersion++;
+            _sessionVersion++;
+            _sessionUserId = null;
+        }
+    }
+
+    private AuthTokenResult? BindAuthenticationResult(
+        AuthenticationResult? result,
+        bool isInteractive,
+        long? sessionVersionBefore,
+        long signOutVersionBefore)
+    {
+        if (result is null || string.IsNullOrEmpty(result.AccessToken))
+        {
+            return null;
+        }
+
+        string? userId = GetAccountUserId(result.Account);
+
+        lock (_sessionLock)
+        {
+            // Discard tokens acquired across a concurrent sign-out.
+            if (_signOutVersion != signOutVersionBefore)
+            {
+                return null;
+            }
+
+            if (isInteractive)
+            {
+                _sessionVersion++;
+                _sessionUserId = userId;
+            }
+            else
+            {
+                // Discard silent tokens if another sign-out or interactive login started a new session.
+                if (sessionVersionBefore.HasValue && _sessionVersion != sessionVersionBefore.Value)
+                {
+                    return null;
+                }
+
+                if (!string.IsNullOrEmpty(userId))
+                {
+                    if (_sessionUserId is null)
+                    {
+                        _sessionUserId = userId;
+                    }
+                    else if (!string.Equals(_sessionUserId, userId, StringComparison.Ordinal))
+                    {
+                        _sessionVersion++;
+                        _sessionUserId = userId;
+                    }
+                }
+            }
+
+            return new AuthTokenResult(result.AccessToken, userId, _sessionVersion);
         }
     }
 }

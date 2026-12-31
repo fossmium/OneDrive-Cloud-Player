@@ -409,28 +409,36 @@ public class CacheHelper
 
     public async Task<List<CachedDrive>> GetDrivesAsync()
     {
+        OneDriveCache? targetUserCache;
         List<CachedDrive>? cachedDrives = null;
         lock (_cacheLock)
         {
-            if (CurrentUserCache is not null && CurrentUserCache.Drives.Count != 0)
+            targetUserCache = CurrentUserCache;
+            if (targetUserCache is not null && targetUserCache.Drives.Count != 0)
             {
-                cachedDrives = CurrentUserCache.Drives.ToList();
+                cachedDrives = targetUserCache.Drives.ToList();
             }
         }
 
         if (cachedDrives is null)
         {
             cachedDrives = await GetDrivesFromGraphAsync().ConfigureAwait(false);
+            bool merged = false;
             lock (_cacheLock)
             {
-                if (CurrentUserCache is not null)
+                if (targetUserCache is not null && ReferenceEquals(CurrentUserCache, targetUserCache))
                 {
                     MergeDriveListLocked(CurrentUserCache, cachedDrives);
                     _dirtyDriveListUsers.Add(CurrentUserCache.UserId);
+                    merged = true;
                 }
             }
 
-            await WriteGraphCacheAsync().ConfigureAwait(false);
+            if (merged)
+            {
+                await WriteGraphCacheAsync().ConfigureAwait(false);
+            }
+
             return cachedDrives.ToList();
         }
 
@@ -452,12 +460,15 @@ public class CacheHelper
 
     public async Task<List<CachedDrive>> GetDrivesFromGraphAsync()
     {
-        List<DriveItem> localDriveList = new();
         DriveItem? rootDrive = await _graph.GetUserRootDriveAsync().ConfigureAwait(false);
-        if (rootDrive is not null)
+        if (rootDrive is null
+            || string.IsNullOrEmpty(rootDrive.Id)
+            || string.IsNullOrEmpty(rootDrive.ParentReference?.DriveId))
         {
-            localDriveList.Add(rootDrive);
+            throw new InvalidOperationException("Failed to retrieve the user's OneDrive root drive.");
         }
+
+        List<DriveItem> localDriveList = [rootDrive];
 
         IReadOnlyList<DriveItem> sharedDrivesCollection = await _graph.GetSharedDrivesAsync().ConfigureAwait(false);
         foreach (DriveItem drive in sharedDrivesCollection)
@@ -498,11 +509,22 @@ public class CacheHelper
 
     public async Task UpdateDriveCacheAsync()
     {
+        OneDriveCache? targetUserCache;
+        lock (_cacheLock)
+        {
+            targetUserCache = CurrentUserCache;
+        }
+
+        if (targetUserCache is null)
+        {
+            return;
+        }
+
         List<CachedDrive> updatedDrives = await GetDrivesFromGraphAsync().ConfigureAwait(false);
 
         lock (_cacheLock)
         {
-            if (CurrentUserCache is null)
+            if (!ReferenceEquals(CurrentUserCache, targetUserCache))
             {
                 return;
             }

@@ -67,7 +67,70 @@ public class GraphAuthHelperTests
         Assert.Null(await helper.AcquireTokenInteractiveAsync());
     }
 
-    private static AuthenticationResult CreateAuthResult(string accessToken)
+    [Fact]
+    public async Task GetAccessTokenWithSessionAsync_BindsAccountAndSession_AndDiscardsSilentTokenAcrossSignOut()
+    {
+        TaskCompletionSource<AuthenticationResult> silentGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool interactiveCalled = false;
+
+        GraphAuthHelper helper = new(
+            uiDispatcher: null,
+            initializeCore: () => Task.CompletedTask,
+            acquireTokenSilentCore: () => silentGate.Task,
+            acquireTokenInteractiveCore: () =>
+            {
+                interactiveCalled = true;
+                return Task.FromResult(CreateAuthResult("interactive-user-b", "user-b"));
+            });
+
+        // Start a silent acquisition for user A, then sign out while it is in flight.
+        Task<AuthTokenResult?> staleSilentTask = helper.GetAccessTokenWithSessionAsync();
+        long sessionBeforeSignOut = helper.CurrentSessionId;
+
+        await helper.SignOutAsync();
+        Assert.NotEqual(sessionBeforeSignOut, helper.CurrentSessionId);
+
+        silentGate.SetResult(CreateAuthResult("stale-token-a", "user-a"));
+        Assert.Null(await staleSilentTask);
+        Assert.False(interactiveCalled);
+
+        // A silent MsalUiRequiredException after a concurrent sign-out must also not trigger interactive login.
+        TaskCompletionSource<AuthenticationResult> uiRequiredGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        GraphAuthHelper uiRequiredHelper = new(
+            uiDispatcher: null,
+            initializeCore: () => Task.CompletedTask,
+            acquireTokenSilentCore: () => uiRequiredGate.Task,
+            acquireTokenInteractiveCore: () =>
+            {
+                interactiveCalled = true;
+                return Task.FromResult(CreateAuthResult("unexpected", "user-b"));
+            });
+
+        Task<AuthTokenResult?> staleUiRequiredTask = uiRequiredHelper.GetAccessTokenWithSessionAsync();
+        await uiRequiredHelper.SignOutAsync();
+        uiRequiredGate.SetException(new MsalUiRequiredException("interaction_required", "UI required"));
+        Assert.Null(await staleUiRequiredTask);
+        Assert.False(interactiveCalled);
+
+        // Interactive sign-in starts a new session and binds token + account user ID atomically.
+        string? interactiveToken = await helper.AcquireTokenInteractiveAsync();
+        Assert.Equal("interactive-user-b", interactiveToken);
+        long userBSession = helper.CurrentSessionId;
+
+        GraphAuthHelper silentHelper = new(
+            uiDispatcher: null,
+            initializeCore: () => Task.CompletedTask,
+            acquireTokenSilentCore: () => Task.FromResult(CreateAuthResult("silent-token-b", "user-b")),
+            acquireTokenInteractiveCore: () => throw new NotImplementedException());
+
+        AuthTokenResult? bound = await silentHelper.GetAccessTokenWithSessionAsync();
+        Assert.NotNull(bound);
+        Assert.Equal("silent-token-b", bound.AccessToken);
+        Assert.Equal("user-b", bound.UserId);
+        Assert.True(userBSession > sessionBeforeSignOut);
+    }
+
+    private static AuthenticationResult CreateAuthResult(string accessToken, string? userId = null)
         => new(
             accessToken: accessToken,
             isExtendedLifeTimeToken: false,
@@ -75,10 +138,17 @@ public class GraphAuthHelperTests
             expiresOn: DateTimeOffset.UtcNow.AddHours(1),
             extendedExpiresOn: DateTimeOffset.UtcNow.AddHours(2),
             tenantId: null,
-            account: null,
+            account: userId is null ? null : new FakeAccount(userId),
             idToken: null,
             scopes: ["user.read"],
             correlationId: Guid.NewGuid());
+
+    private sealed class FakeAccount(string userId) : IAccount
+    {
+        public string Username => $"{userId}@example.invalid";
+        public string Environment => "login.microsoftonline.com";
+        public AccountId HomeAccountId { get; } = new($"{userId}.tenant", userId, "tenant");
+    }
 
     private sealed class RecordingUiDispatcher : IUiDispatcher
     {

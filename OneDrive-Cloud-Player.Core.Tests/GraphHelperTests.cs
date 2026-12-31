@@ -66,10 +66,12 @@ public class GraphHelperTests
     }
 
     [Fact]
-    public async Task GetChildrenOfItemAsync_StopsOnRepeatedNextLink_AndReturnsNullOnGraphError()
+    public async Task GetChildrenOfItemAsync_ReturnsNullOnRepeatedNextLink_NullContinuationPage_AndGraphErrors()
     {
         const string page1Url = "https://graph.microsoft.com/v1.0/drives/drive-1/items/loop-folder/children";
         const string page2Url = "https://graph.microsoft.com/v1.0/drives/drive-1/items/loop-folder/children?$skiptoken=loop";
+        const string nullContPage1Url = "https://graph.microsoft.com/v1.0/drives/drive-1/items/null-cont/children";
+        const string nullContPage2Url = "https://graph.microsoft.com/v1.0/drives/drive-1/items/null-cont/children?$skiptoken=page2";
         const string missingUrl = "https://graph.microsoft.com/v1.0/drives/drive-1/items/missing-folder/children";
         const string partialPage1Url = "https://graph.microsoft.com/v1.0/drives/drive-1/items/partial-fail/children";
         const string partialPage2Url = "https://graph.microsoft.com/v1.0/drives/drive-1/items/partial-fail/children?$skiptoken=fail2";
@@ -96,6 +98,21 @@ public class GraphHelperTests
                       "@odata.nextLink": "{{page2Url}}"
                     }
                     """);
+            }
+
+            if (request.RequestUri?.AbsoluteUri == nullContPage1Url)
+            {
+                return JsonResponse($$"""
+                    {
+                      "value": [{ "id": "item-1", "name": "a.mp4" }],
+                      "@odata.nextLink": "{{nullContPage2Url}}"
+                    }
+                    """);
+            }
+
+            if (request.RequestUri?.AbsoluteUri == nullContPage2Url)
+            {
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
             }
 
             if (request.RequestUri?.AbsoluteUri == missingUrl)
@@ -128,10 +145,14 @@ public class GraphHelperTests
         using HttpClient httpClient = new(handler);
         using GraphHelper helper = new(new FakeAuthService("user-1"), httpClient);
 
+        // A pagination cycle must fail (return null) rather than returning partial/duplicated items.
         IReadOnlyList<DriveItem>? loopItems = await helper.GetChildrenOfItemAsync("drive-1", "loop-folder");
-        Assert.NotNull(loopItems);
-        Assert.Equal(["item-1", "item-2"], loopItems.Select(i => i.Id ?? string.Empty).ToArray());
+        Assert.Null(loopItems);
         Assert.Equal(1, page2Hits);
+
+        // A null continuation response (e.g. HTTP 204) must fail (return null) rather than returning only earlier pages.
+        IReadOnlyList<DriveItem>? nullContinuationItems = await helper.GetChildrenOfItemAsync("drive-1", "null-cont");
+        Assert.Null(nullContinuationItems);
 
         IReadOnlyList<DriveItem>? errorResult = await helper.GetChildrenOfItemAsync("drive-1", "missing-folder");
         Assert.Null(errorResult);
@@ -139,6 +160,226 @@ public class GraphHelperTests
         // A mid-pagination Graph failure must return null rather than a truncated partial folder.
         IReadOnlyList<DriveItem>? partialErrorResult = await helper.GetChildrenOfItemAsync("drive-1", "partial-fail");
         Assert.Null(partialErrorResult);
+    }
+
+    [Fact]
+    public async Task GetChildrenOfItemAsync_ReturnsNullOnTransportErrorAndHttpTimeout_ButPropagatesCallerCancellation()
+    {
+        const string offlineUrl = "https://graph.microsoft.com/v1.0/drives/drive-1/items/offline/children";
+        const string timeoutUrl = "https://graph.microsoft.com/v1.0/drives/drive-1/items/timeout/children";
+        const string midPage1Url = "https://graph.microsoft.com/v1.0/drives/drive-1/items/mid-offline/children";
+        const string midPage2Url = "https://graph.microsoft.com/v1.0/drives/drive-1/items/mid-offline/children?$skiptoken=p2";
+        const string canceledUrl = "https://graph.microsoft.com/v1.0/drives/drive-1/items/caller-cancel/children";
+
+        TaskCompletionSource callerCancelRequestStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        AsyncStubHttpMessageHandler handler = new(async (request, ct) =>
+        {
+            string url = request.RequestUri?.AbsoluteUri ?? string.Empty;
+            if (url == offlineUrl || url == midPage2Url)
+            {
+                throw new HttpRequestException("Network unavailable");
+            }
+
+            if (url == timeoutUrl)
+            {
+                // Simulates HttpClient timeout: TaskCanceledException while caller's CancellationToken is NOT canceled.
+                throw new TaskCanceledException("The request timed out.", new TimeoutException());
+            }
+
+            if (url == midPage1Url)
+            {
+                return JsonResponse($$"""
+                    {
+                      "value": [{ "id": "item-1", "name": "a.mp4" }],
+                      "@odata.nextLink": "{{midPage2Url}}"
+                    }
+                    """);
+            }
+
+            if (url == canceledUrl)
+            {
+                callerCancelRequestStarted.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using HttpClient httpClient = new(handler);
+        using GraphHelper helper = new(new FakeAuthService("user-1"), httpClient);
+
+        Assert.Null(await helper.GetChildrenOfItemAsync("drive-1", "offline"));
+        Assert.Null(await helper.GetChildrenOfItemAsync("drive-1", "mid-offline"));
+        Assert.Null(await helper.GetChildrenOfItemAsync("drive-1", "timeout"));
+
+        // Pre-canceled token must propagate caller cancellation.
+        using CancellationTokenSource preCanceled = new();
+        preCanceled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => helper.GetChildrenOfItemAsync("drive-1", "caller-cancel", preCanceled.Token));
+
+        // Mid-request caller cancellation must also propagate instead of being treated as a timeout.
+        using CancellationTokenSource inFlightCts = new();
+        Task<IReadOnlyList<DriveItem>?> inFlightTask = helper.GetChildrenOfItemAsync("drive-1", "caller-cancel", inFlightCts.Token);
+        await callerCancelRequestStarted.Task;
+        inFlightCts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => inFlightTask);
+    }
+
+    [Fact]
+    public async Task GetSharedDrivesAsync_ThrowsOnNullInitialPage_NullContinuationPage_AndPaginationCycle()
+    {
+        const string meDriveUrl = "https://graph.microsoft.com/v1.0/me/drive";
+        const string sharedPage1Url = "https://graph.microsoft.com/v1.0/drives/drive-1/sharedWithMe()";
+        const string sharedPage2Url = "https://graph.microsoft.com/v1.0/drives/drive-1/sharedWithMe()?$skiptoken=p2";
+
+        string mode = "null-initial";
+        StubHttpMessageHandler handler = new(request =>
+        {
+            string url = request.RequestUri?.AbsoluteUri ?? string.Empty;
+            if (url == meDriveUrl)
+            {
+                return JsonResponse("""{ "id": "drive-1" }""");
+            }
+
+            if (url == sharedPage1Url)
+            {
+                return mode switch
+                {
+                    "null-initial" => new HttpResponseMessage(HttpStatusCode.NoContent),
+                    "null-continuation" => JsonResponse($$"""
+                        {
+                          "value": [{ "id": "s1", "name": "Shared 1", "folder": { "childCount": 1 } }],
+                          "@odata.nextLink": "{{sharedPage2Url}}"
+                        }
+                        """),
+                    "cycle" => JsonResponse($$"""
+                        {
+                          "value": [{ "id": "s1", "name": "Shared 1", "folder": { "childCount": 1 } }],
+                          "@odata.nextLink": "{{sharedPage2Url}}"
+                        }
+                        """),
+                    _ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+                };
+            }
+
+            if (url == sharedPage2Url)
+            {
+                return mode switch
+                {
+                    "null-continuation" => new HttpResponseMessage(HttpStatusCode.NoContent),
+                    "cycle" => JsonResponse($$"""
+                        {
+                          "value": [{ "id": "s2", "name": "Shared 2", "folder": { "childCount": 1 } }],
+                          "@odata.nextLink": "{{sharedPage2Url}}"
+                        }
+                        """),
+                    _ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using HttpClient httpClient = new(handler);
+        using GraphHelper helper = new(new FakeAuthService("user-1"), httpClient);
+
+        mode = "null-initial";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => helper.GetSharedDrivesAsync());
+
+        mode = "null-continuation";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => helper.GetSharedDrivesAsync());
+
+        mode = "cycle";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => helper.GetSharedDrivesAsync());
+    }
+
+    [Fact]
+    public async Task GetUserRootDriveAsync_DiscardsLookupWhenSessionChangesMidFlight_AndDoesNotCacheWrongDrive()
+    {
+        const string meDriveUrl = "https://graph.microsoft.com/v1.0/me/drive";
+        const string rootAUrl = "https://graph.microsoft.com/v1.0/drives/drive-a/root";
+        const string rootBUrl = "https://graph.microsoft.com/v1.0/drives/drive-b/root";
+
+        TaskCompletionSource userADriveLookupStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<HttpResponseMessage> userADriveResponseGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool firstLookup = true;
+        int rootCalls = 0;
+
+        FakeAuthService auth = new("user-a", "token-a");
+
+        AsyncStubHttpMessageHandler handler = new(async (request, _) =>
+        {
+            string url = request.RequestUri?.AbsoluteUri ?? string.Empty;
+            string bearer = request.Headers.Authorization?.Parameter ?? string.Empty;
+
+            if (url == meDriveUrl)
+            {
+                if (firstLookup)
+                {
+                    firstLookup = false;
+                    // Must send user A's pinned token, never a later user's token.
+                    Assert.Equal("token-a", bearer);
+                    userADriveLookupStarted.SetResult();
+                    return await userADriveResponseGate.Task;
+                }
+
+                string driveId = bearer switch
+                {
+                    "token-b" => "drive-b",
+                    "token-a2" => "drive-a",
+                    _ => throw new InvalidOperationException($"Unexpected token: {bearer}")
+                };
+                return JsonResponse($$"""{ "id": "{{driveId}}" }""");
+            }
+
+            if (url == rootAUrl)
+            {
+                rootCalls++;
+                Assert.Equal("token-a2", bearer);
+                return JsonResponse("""{ "id": "root-a", "folder": { "childCount": 3 } }""");
+            }
+
+            if (url == rootBUrl)
+            {
+                rootCalls++;
+                Assert.Equal("token-b", bearer);
+                return JsonResponse("""{ "id": "root-b", "folder": { "childCount": 1 } }""");
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using HttpClient httpClient = new(handler);
+        using GraphHelper helper = new(auth, httpClient);
+
+        // Background refresh starts for user A and pauses inside GET /me/drive.
+        Task<DriveItem?> staleUserATask = helper.GetUserRootDriveAsync();
+        await userADriveLookupStarted.Task;
+
+        // User A signs out and User B signs in while user A's /me/drive lookup is still in flight.
+        await auth.SignOutAsync();
+        auth.SignIn("user-b", "token-b");
+
+        // Even if the stale lookup finishes (even with a mismatched drive), it must be discarded and not cached.
+        userADriveResponseGate.SetResult(JsonResponse("""{ "id": "drive-b" }"""));
+        DriveItem? staleResult = await staleUserATask;
+        Assert.Null(staleResult);
+        Assert.Equal(0, rootCalls);
+
+        // User B resolves its own drive cleanly.
+        DriveItem? rootB = await helper.GetUserRootDriveAsync();
+        Assert.NotNull(rootB);
+        Assert.Equal("drive-b", rootB.ParentReference?.DriveId);
+
+        // User A signs back in; must re-resolve drive-a instead of reusing any stale cached entry.
+        await auth.SignOutAsync();
+        auth.SignIn("user-a", "token-a2");
+        DriveItem? rootA = await helper.GetUserRootDriveAsync();
+        Assert.NotNull(rootA);
+        Assert.Equal("root-a", rootA.Id);
+        Assert.Equal("drive-a", rootA.ParentReference?.DriveId);
     }
 
     [Fact]
@@ -316,16 +557,99 @@ public class GraphHelperTests
             => Task.FromResult(responder(request));
     }
 
+    private sealed class AsyncStubHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => responder(request, cancellationToken);
+    }
+
     private sealed class FakeAuthService(string? userId, string accessToken = "fake-token") : IGraphAuthService
     {
-        public string? CurrentUserId { get; set; } = userId;
+        private readonly object _lock = new();
+        private long _sessionId = 1;
+        private string? _userId = userId;
+        private string _accessToken = accessToken;
+
+        public long CurrentSessionId
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _sessionId;
+                }
+            }
+        }
+
+        public string? CurrentUserId
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _userId;
+                }
+            }
+            set
+            {
+                lock (_lock)
+                {
+                    _userId = value;
+                    _sessionId++;
+                }
+            }
+        }
+
+        public void SignIn(string newUserId, string newAccessToken)
+        {
+            lock (_lock)
+            {
+                _userId = newUserId;
+                _accessToken = newAccessToken;
+                _sessionId++;
+            }
+        }
 
         public Task InitializeAsync() => Task.CompletedTask;
         public Task<bool> IsLoggedInAsync() => Task.FromResult(true);
-        public Task<string?> GetAccessTokenAsync() => Task.FromResult<string?>(accessToken);
-        public Task<string?> AcquireTokenInteractiveAsync() => Task.FromResult<string?>(accessToken);
-        public Task<string?> GetCurrentUserIdAsync() => Task.FromResult(CurrentUserId);
-        public Task SignOutAsync() => Task.CompletedTask;
+
+        public Task<string?> GetAccessTokenAsync()
+        {
+            lock (_lock)
+            {
+                return Task.FromResult<string?>(_accessToken);
+            }
+        }
+
+        public Task<AuthTokenResult?> GetAccessTokenWithSessionAsync()
+        {
+            lock (_lock)
+            {
+                return Task.FromResult<AuthTokenResult?>(new AuthTokenResult(_accessToken, _userId, _sessionId));
+            }
+        }
+
+        public Task<string?> AcquireTokenInteractiveAsync() => GetAccessTokenAsync();
+
+        public Task<string?> GetCurrentUserIdAsync()
+        {
+            lock (_lock)
+            {
+                return Task.FromResult(_userId);
+            }
+        }
+
+        public Task SignOutAsync()
+        {
+            lock (_lock)
+            {
+                _userId = null;
+                _accessToken = string.Empty;
+                _sessionId++;
+            }
+
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class ImmediateDispatcher : IUiDispatcher
