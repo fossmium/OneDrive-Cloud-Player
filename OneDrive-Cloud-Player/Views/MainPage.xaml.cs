@@ -1,62 +1,78 @@
+using System;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Navigation;
 using OneDrive_Cloud_Player.Core.ViewModels;
 
-namespace OneDrive_Cloud_Player.Views
+namespace OneDrive_Cloud_Player.Views;
+
+public sealed partial class MainPage : Page, IDisposable
 {
-    public sealed partial class MainPage : Page
+    private readonly IServiceScope _scope;
+    private bool _disposed;
+
+    public MainPageViewModel ViewModel { get; }
+
+    public MainPage()
     {
-        public MainPageViewModel ViewModel { get; }
+        _scope = App.Current.Services.CreateScope();
+        ViewModel = _scope.ServiceProvider.GetRequiredService<MainPageViewModel>();
+        InitializeComponent();
+        DataContext = ViewModel;
+    }
 
-        public MainPage()
+    private void GoToParentBox_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (ViewModel.ToParentFolderCommand.CanExecute(null))
         {
-            InitializeComponent();
-            ViewModel = App.Current.Services.GetRequiredService<MainPageViewModel>();
-            DataContext = ViewModel;
+            ViewModel.ToParentFolderCommand.Execute(null);
         }
+    }
 
-        private void GoToParentBox_PointerPressed(object sender, PointerRoutedEventArgs e)
+    private void ExplorerListBox_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (ViewModel.GetChildrenFomItemCommand.CanExecute(null))
         {
-            if (ViewModel.ToParentFolderCommand.CanExecute(null))
-            {
-                ViewModel.ToParentFolderCommand.Execute(null);
-            }
+            ViewModel.GetChildrenFomItemCommand.Execute(null);
         }
+    }
 
-        private void ExplorerListBox_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        ViewModel.SetPageActive(true);
+        _ = ViewModel.EnsureLoadedAsync();
+    }
+
+    protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
+    {
+        base.OnNavigatingFrom(e);
+        ViewModel.SetPageActive(false);
+
+        if (e.SourcePageType == typeof(LoginPage))
         {
-            if (ViewModel.GetChildrenFomItemCommand.CanExecute(null))
-            {
-                ViewModel.GetChildrenFomItemCommand.Execute(null);
-            }
+            Dispose();
+            ResetPageCache();
         }
+    }
 
-        protected override void OnNavigatedTo(NavigationEventArgs e)
-        {
-            base.OnNavigatedTo(e);
-            _ = ViewModel.EnsureLoadedAsync();
-        }
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
 
-        protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
-        {
-            base.OnNavigatingFrom(e);
+        _disposed = true;
+        _scope.Dispose();
+    }
 
-            if (e.SourcePageType == typeof(LoginPage))
-            {
-                ResetPageCache();
-            }
-        }
+    private void ResetPageCache()
+    {
+        if (Frame is null)
+            return;
 
-        private void ResetPageCache()
-        {
-            if (Frame is not null)
-            {
-                int cacheSize = Frame.CacheSize;
-                Frame.CacheSize = 0;
-                Frame.CacheSize = cacheSize;
-            }
-        }
+        int cacheSize = Frame.CacheSize;
+        Frame.CacheSize = 0;
+        Frame.CacheSize = cacheSize;
     }
 }

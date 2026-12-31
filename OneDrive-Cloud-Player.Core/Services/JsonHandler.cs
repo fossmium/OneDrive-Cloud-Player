@@ -13,15 +13,15 @@ public class JsonHandler
         Directory.CreateDirectory(_baseDirectory);
     }
 
-    public async Task<string?> ReadJsonAsync(string fileName)
+    public async Task<string?> ReadJsonAsync(string fileName, CancellationToken cancellationToken = default)
     {
         string fullPath = Path.Combine(_baseDirectory, fileName);
-        await _ioLock.WaitAsync().ConfigureAwait(false);
+        await _ioLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             Directory.CreateDirectory(_baseDirectory);
-            await using FileStream lockStream = await AcquireCrossProcessLockAsync(fullPath).ConfigureAwait(false);
-            return await ReadFileInternalAsync(fullPath, fileName).ConfigureAwait(false);
+            await using FileStream lockStream = await AcquireCrossProcessLockAsync(fullPath, cancellationToken).ConfigureAwait(false);
+            return await ReadFileInternalAsync(fullPath, fileName, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -29,15 +29,15 @@ public class JsonHandler
         }
     }
 
-    public async Task WriteJsonAsync(string jsonToWrite, string fileName)
+    public async Task WriteJsonAsync(string jsonToWrite, string fileName, CancellationToken cancellationToken = default)
     {
         string fullPath = Path.Combine(_baseDirectory, fileName);
-        await _ioLock.WaitAsync().ConfigureAwait(false);
+        await _ioLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             Directory.CreateDirectory(_baseDirectory);
-            await using FileStream lockStream = await AcquireCrossProcessLockAsync(fullPath).ConfigureAwait(false);
-            await WriteFileAtomicallyInternalAsync(fullPath, fileName, jsonToWrite).ConfigureAwait(false);
+            await using FileStream lockStream = await AcquireCrossProcessLockAsync(fullPath, cancellationToken).ConfigureAwait(false);
+            await WriteFileAtomicallyInternalAsync(fullPath, fileName, jsonToWrite, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -49,22 +49,25 @@ public class JsonHandler
     /// Atomically reads, transforms, and replaces a JSON file under an in-process and cross-process lock.
     /// Returning <see langword="null"/> from <paramref name="transform"/> skips writing.
     /// </summary>
-    public async Task ReadModifyWriteJsonAsync(string fileName, Func<string?, string?> transform)
+    public async Task ReadModifyWriteJsonAsync(
+        string fileName,
+        Func<string?, string?> transform,
+        CancellationToken cancellationToken = default)
     {
         string fullPath = Path.Combine(_baseDirectory, fileName);
-        await _ioLock.WaitAsync().ConfigureAwait(false);
+        await _ioLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             Directory.CreateDirectory(_baseDirectory);
-            await using FileStream lockStream = await AcquireCrossProcessLockAsync(fullPath).ConfigureAwait(false);
-            string? existing = await ReadFileInternalAsync(fullPath, fileName).ConfigureAwait(false);
+            await using FileStream lockStream = await AcquireCrossProcessLockAsync(fullPath, cancellationToken).ConfigureAwait(false);
+            string? existing = await ReadFileInternalAsync(fullPath, fileName, cancellationToken).ConfigureAwait(false);
             string? updated = transform(existing);
             if (updated is null)
             {
                 return;
             }
 
-            await WriteFileAtomicallyInternalAsync(fullPath, fileName, updated).ConfigureAwait(false);
+            await WriteFileAtomicallyInternalAsync(fullPath, fileName, updated, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -72,7 +75,38 @@ public class JsonHandler
         }
     }
 
-    private static async Task<string?> ReadFileInternalAsync(string fullPath, string fileName)
+    public async Task DeleteFileAsync(string fileName, CancellationToken cancellationToken = default)
+    {
+        string fullPath = Path.Combine(_baseDirectory, fileName);
+        string lockPath = fullPath + ".lock";
+        await _ioLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!Directory.Exists(_baseDirectory))
+            {
+                return;
+            }
+
+            await using (await AcquireCrossProcessLockAsync(fullPath, cancellationToken).ConfigureAwait(false))
+            {
+                if (File.Exists(fullPath))
+                {
+                    File.Delete(fullPath);
+                }
+            }
+
+            TryDeleteFile(lockPath);
+        }
+        finally
+        {
+            _ioLock.Release();
+        }
+    }
+
+    private static async Task<string?> ReadFileInternalAsync(
+        string fullPath,
+        string fileName,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -81,7 +115,7 @@ public class JsonHandler
                 return null;
             }
 
-            string content = await File.ReadAllTextAsync(fullPath).ConfigureAwait(false);
+            string content = await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
             Debug.WriteLine($" + Retrieved JSON from {fileName}.");
             return content;
         }
@@ -91,12 +125,16 @@ public class JsonHandler
         }
     }
 
-    private static async Task WriteFileAtomicallyInternalAsync(string fullPath, string fileName, string jsonToWrite)
+    private static async Task WriteFileAtomicallyInternalAsync(
+        string fullPath,
+        string fileName,
+        string jsonToWrite,
+        CancellationToken cancellationToken)
     {
         string tempPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            await File.WriteAllTextAsync(tempPath, jsonToWrite).ConfigureAwait(false);
+            await File.WriteAllTextAsync(tempPath, jsonToWrite, cancellationToken).ConfigureAwait(false);
             const int maxReplaceAttempts = 5;
             for (int attempt = 1; ; attempt++)
             {
@@ -107,7 +145,7 @@ public class JsonHandler
                 }
                 catch (Exception ex) when (attempt < maxReplaceAttempts && (ex is IOException or UnauthorizedAccessException))
                 {
-                    await Task.Delay(10 * attempt).ConfigureAwait(false);
+                    await Task.Delay(10 * attempt, cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -120,12 +158,13 @@ public class JsonHandler
         }
     }
 
-    private static async Task<FileStream> AcquireCrossProcessLockAsync(string fullPath)
+    private static async Task<FileStream> AcquireCrossProcessLockAsync(string fullPath, CancellationToken cancellationToken)
     {
         string lockPath = fullPath + ".lock";
         const int maxAttempts = 50;
         for (int attempt = 1; ; attempt++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 return new FileStream(
@@ -136,7 +175,7 @@ public class JsonHandler
             }
             catch (Exception ex) when (attempt < maxAttempts && (ex is IOException or UnauthorizedAccessException))
             {
-                await Task.Delay(Math.Min(50, 5 * attempt)).ConfigureAwait(false);
+                await Task.Delay(Math.Min(50, 5 * attempt), cancellationToken).ConfigureAwait(false);
             }
         }
     }

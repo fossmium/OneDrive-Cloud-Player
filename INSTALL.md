@@ -25,7 +25,7 @@ dotnet build .\OneDrive-Cloud-Player\OneDrive-Cloud-Player.csproj -p:Platform=x6
 2. Select **Debug**, **x64** (or **x86** / **ARM64**), and the **OneDrive-Cloud-Player (Unpackaged)** launch profile.
 3. Press **F5** to build and launch.
 
-If you aren't already signed in, the app opens its sign-in screen and authenticates via Windows Web Account Manager (WAM) on Windows (falling back to the system browser on `http://localhost` when WAM is unavailable, such as on future Linux builds). Your token cache, settings (`settings.json`), and folder cache (`graphcache.json`) are stored under `%LOCALAPPDATA%\OneDrive-Cloud-Player`.
+If you aren't already signed in, the app opens its sign-in screen and authenticates via Windows Web Account Manager (WAM) on Windows (falling back to the system browser on `http://localhost` when WAM is unavailable, such as on future Linux builds). Your token cache, settings (`settings.json`), and per-user folder cache (`cache\`) are stored under `%LOCALAPPDATA%\OneDrive-Cloud-Player`.
 
 ## Building an MSIX package (Packaged release)
 

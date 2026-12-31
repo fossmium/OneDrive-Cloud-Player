@@ -1,15 +1,13 @@
-using System.Windows.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using OneDrive_Cloud_Player.Core.Abstractions;
-using OneDrive_Cloud_Player.Core.Services;
 
 namespace OneDrive_Cloud_Player.Core.ViewModels;
 
 public class LoginPageViewModel : ObservableObject
 {
     private readonly IGraphAuthService _authService;
-    private readonly CacheHelper _cacheHelper;
+    private readonly IOneDriveCacheService _cacheService;
     private readonly INavigationService _navigationService;
 
     private bool _isLoginButtonEnabled = true;
@@ -30,11 +28,11 @@ public class LoginPageViewModel : ObservableObject
 
     public LoginPageViewModel(
         IGraphAuthService authService,
-        CacheHelper cacheHelper,
+        IOneDriveCacheService cacheService,
         INavigationService navigationService)
     {
         _authService = authService;
-        _cacheHelper = cacheHelper;
+        _cacheService = cacheService;
         _navigationService = navigationService;
 
         LoginCommand = new AsyncRelayCommand(LoginAsync, () => IsLoginButtonEnabled);
@@ -51,8 +49,7 @@ public class LoginPageViewModel : ObservableObject
                 return;
             }
 
-            bool hasAlreadyLoggedIn = _cacheHelper.Cache.Count != 0;
-            await _cacheHelper.InitializeAsync(hasAlreadyLoggedIn);
+            await _cacheService.InitializeAsync();
             _navigationService.Navigate(AppPage.Main);
         }
         finally
