@@ -1,4 +1,4 @@
-using Microsoft.Graph;
+using Microsoft.Graph.Models;
 using OneDrive_Cloud_Player.Core.Abstractions;
 using OneDrive_Cloud_Player.Core.Models;
 using OneDrive_Cloud_Player.Core.Models.GraphData;
@@ -20,8 +20,8 @@ public class MainPageViewModelTests : IDisposable
     [Fact]
     public async Task LoadChildrenFromDriveAsync_DiscardsStaleResponseWhenDriveChangesOutOfOrder()
     {
-        TaskCompletionSource<IDriveItemChildrenCollectionPage?> driveAGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<IDriveItemChildrenCollectionPage?> driveBGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<IReadOnlyList<DriveItem>?> driveAGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<IReadOnlyList<DriveItem>?> driveBGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         FakeGraphService graph = new()
         {
@@ -29,7 +29,7 @@ public class MainPageViewModelTests : IDisposable
             {
                 "drive-a" => driveAGate.Task,
                 "drive-b" => driveBGate.Task,
-                _ => Task.FromResult<IDriveItemChildrenCollectionPage?>(new DriveItemChildrenCollectionPage())
+                _ => Task.FromResult<IReadOnlyList<DriveItem>?>(Array.Empty<DriveItem>())
             }
         };
 
@@ -68,9 +68,9 @@ public class MainPageViewModelTests : IDisposable
     [Fact]
     public async Task GetChildrenFromItemAsync_DiscardsStaleFolderResponseAfterSwitchingDriveOrFolder()
     {
-        TaskCompletionSource<IDriveItemChildrenCollectionPage?> folder1Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<IDriveItemChildrenCollectionPage?> folder2Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<IDriveItemChildrenCollectionPage?> driveBGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<IReadOnlyList<DriveItem>?> folder1Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<IReadOnlyList<DriveItem>?> folder2Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<IReadOnlyList<DriveItem>?> driveBGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         FakeGraphService graph = new()
         {
@@ -79,7 +79,7 @@ public class MainPageViewModelTests : IDisposable
                 ("drive-a", "folder-1") => folder1Gate.Task,
                 ("drive-a", "folder-2") => folder2Gate.Task,
                 ("drive-b", "root-b") => driveBGate.Task,
-                _ => Task.FromResult<IDriveItemChildrenCollectionPage?>(new DriveItemChildrenCollectionPage())
+                _ => Task.FromResult<IReadOnlyList<DriveItem>?>(Array.Empty<DriveItem>())
             }
         };
 
@@ -120,13 +120,13 @@ public class MainPageViewModelTests : IDisposable
         Assert.Equal("vid-f2", Assert.Single(vm.ExplorerItemsList!).ItemId);
 
         // Now test switching to Drive B while a folder load on Drive A is still in flight.
-        TaskCompletionSource<IDriveItemChildrenCollectionPage?> folder3Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<IReadOnlyList<DriveItem>?> folder3Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         CachedDriveItem folder3 = new() { ItemId = "folder-3", ParentItemId = "folder-2", Name = "Folder 3", IsFolder = true };
         graph.ChildrenFactory = (driveId, itemId) => (driveId, itemId) switch
         {
             ("drive-a", "folder-3") => folder3Gate.Task,
             ("drive-b", "root-b") => driveBGate.Task,
-            _ => Task.FromResult<IDriveItemChildrenCollectionPage?>(new DriveItemChildrenCollectionPage())
+            _ => Task.FromResult<IReadOnlyList<DriveItem>?>(Array.Empty<DriveItem>())
         };
 
         vm.SelectedExplorerItem = folder3;
@@ -151,6 +151,22 @@ public class MainPageViewModelTests : IDisposable
         Assert.Equal("drive-b", wrapper.DriveId);
     }
 
+    [Fact]
+    public async Task LoadUserInformationAsync_FallsBackToDisplayName_AndHandlesMissingPhoto()
+    {
+        FakeGraphService graph = new()
+        {
+            CurrentUser = new User { DisplayName = "Alex Example" },
+            OwnerPhotoStream = null
+        };
+
+        (MainPageViewModel vm, _, _, _) = await CreateViewModelAsync(graph);
+        await vm.LoadUserInformationAsync();
+
+        Assert.Equal("Hi, Alex Example", vm.CurrentUsername);
+        Assert.Null(vm.ProfileImageBytes);
+    }
+
     private async Task<(MainPageViewModel ViewModel, MediaSessionState SessionState, FakeNavigationService Nav, CacheHelper Cache)> CreateViewModelAsync(FakeGraphService graph)
     {
         FakeAuthService auth = new();
@@ -163,19 +179,18 @@ public class MainPageViewModelTests : IDisposable
         return (vm, sessionState, nav, cache);
     }
 
-    private static DriveItemChildrenCollectionPage CreateMediaPage(string itemId, string name, string parentId)
-    {
-        DriveItemChildrenCollectionPage page = new();
-        page.Add(new DriveItem
-        {
-            Id = itemId,
-            Name = name,
-            Size = 1024,
-            File = new Microsoft.Graph.File { MimeType = "video/mp4" },
-            ParentReference = new ItemReference { Id = parentId }
-        });
-        return page;
-    }
+    private static IReadOnlyList<DriveItem> CreateMediaPage(string itemId, string name, string parentId)
+        =>
+        [
+            new DriveItem
+            {
+                Id = itemId,
+                Name = name,
+                Size = 1024,
+                File = new FileObject { MimeType = "video/mp4" },
+                ParentReference = new ItemReference { Id = parentId }
+            }
+        ];
 
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 2000)
     {
@@ -225,9 +240,11 @@ public class MainPageViewModelTests : IDisposable
 
     private sealed class FakeAuthService : IGraphAuthService
     {
+        public long CurrentSessionId => 1;
         public Task InitializeAsync() => Task.CompletedTask;
         public Task<bool> IsLoggedInAsync() => Task.FromResult(true);
         public Task<string?> GetAccessTokenAsync() => Task.FromResult<string?>("fake-token");
+        public Task<AuthTokenResult?> GetAccessTokenWithSessionAsync() => Task.FromResult<AuthTokenResult?>(new AuthTokenResult("fake-token", "user-123", CurrentSessionId));
         public Task<string?> AcquireTokenInteractiveAsync() => Task.FromResult<string?>("fake-token");
         public Task<string?> GetCurrentUserIdAsync() => Task.FromResult<string?>("user-123");
         public Task SignOutAsync() => Task.CompletedTask;
@@ -235,17 +252,19 @@ public class MainPageViewModelTests : IDisposable
 
     private sealed class FakeGraphService : IGraphService
     {
-        public Func<string, string, Task<IDriveItemChildrenCollectionPage?>>? ChildrenFactory { get; set; }
+        public User? CurrentUser { get; set; }
+        public Stream? OwnerPhotoStream { get; set; }
+        public Func<string, string, Task<IReadOnlyList<DriveItem>?>>? ChildrenFactory { get; set; }
 
-        public Task<Drive> GetDriveInformationAsync(string driveId) => throw new NotImplementedException();
-        public Task<User> GetOneDriveUserInformationAsync() => throw new NotImplementedException();
-        public Task<IDriveItemChildrenCollectionPage?> GetChildrenOfItemAsync(string driveId, string itemId)
+        public Task<Drive?> GetDriveInformationAsync(string driveId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<User?> GetOneDriveUserInformationAsync(CancellationToken cancellationToken = default) => Task.FromResult(CurrentUser);
+        public Task<IReadOnlyList<DriveItem>?> GetChildrenOfItemAsync(string driveId, string itemId, CancellationToken cancellationToken = default)
             => ChildrenFactory is not null
                 ? ChildrenFactory(driveId, itemId)
-                : Task.FromResult<IDriveItemChildrenCollectionPage?>(null);
-        public Task<DriveItem> GetUserRootDriveAsync() => throw new NotImplementedException();
-        public Task<IDriveSharedWithMeCollectionPage> GetSharedDrivesAsync() => throw new NotImplementedException();
-        public Task<Stream> GetOneDriveOwnerPhotoAsync() => throw new NotImplementedException();
-        public Task<DriveItem> GetItemInformationAsync(string driveId, string itemId) => throw new NotImplementedException();
+                : Task.FromResult<IReadOnlyList<DriveItem>?>(null);
+        public Task<DriveItem?> GetUserRootDriveAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<DriveItem>> GetSharedDrivesAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<Stream?> GetOneDriveOwnerPhotoAsync(CancellationToken cancellationToken = default) => Task.FromResult(OwnerPhotoStream);
+        public Task<DriveItem?> GetItemInformationAsync(string driveId, string itemId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
     }
 }

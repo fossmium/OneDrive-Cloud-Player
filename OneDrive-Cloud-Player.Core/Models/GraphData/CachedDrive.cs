@@ -1,4 +1,4 @@
-using Newtonsoft.Json;
+using System.Text.Json.Serialization;
 
 namespace OneDrive_Cloud_Player.Core.Models.GraphData;
 
@@ -7,29 +7,45 @@ namespace OneDrive_Cloud_Player.Core.Models.GraphData;
 /// </summary>
 public class CachedDrive
 {
-    public CachedDrive()
+    private string _driveId = string.Empty;
+    private string _id = string.Empty;
+    private string _driveName = string.Empty;
+    private List<CachedDriveItem> _itemList = new();
+
+    [JsonPropertyName("driveId")]
+    public string DriveId
     {
-        ItemList = new List<CachedDriveItem>();
+        get => _driveId;
+        set => _driveId = value ?? string.Empty;
     }
 
-    [JsonProperty("driveId")]
-    public string DriveId { get; set; } = string.Empty;
+    [JsonPropertyName("id")]
+    public string Id
+    {
+        get => _id;
+        set => _id = value ?? string.Empty;
+    }
 
-    [JsonProperty("id")]
-    public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("driveName")]
+    public string DriveName
+    {
+        get => _driveName;
+        set => _driveName = value ?? string.Empty;
+    }
 
-    [JsonProperty("driveName")]
-    public string DriveName { get; set; } = string.Empty;
-
-    [JsonProperty("ownerName")]
+    [JsonPropertyName("ownerName")]
     public string? OwnerName { get; set; }
 
-    [JsonProperty("isSharedFolder")]
+    [JsonPropertyName("isSharedFolder")]
     public bool IsSharedFolder { get; set; }
 
-    [JsonProperty("childrenCount")]
+    [JsonPropertyName("childrenCount")]
     public int? ChildrenCount { get; set; }
 
-    [JsonProperty("items")]
-    public List<CachedDriveItem> ItemList { get; set; }
+    [JsonPropertyName("items")]
+    public List<CachedDriveItem> ItemList
+    {
+        get => _itemList;
+        set => _itemList = value ?? new List<CachedDriveItem>();
+    }
 }

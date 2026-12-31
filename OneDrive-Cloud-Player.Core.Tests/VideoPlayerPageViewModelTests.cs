@@ -1,4 +1,4 @@
-using Microsoft.Graph;
+using Microsoft.Graph.Models;
 using OneDrive_Cloud_Player.Core.Abstractions;
 using OneDrive_Cloud_Player.Core.Models;
 using OneDrive_Cloud_Player.Core.Models.GraphData;
@@ -299,14 +299,14 @@ public class VideoPlayerPageViewModelTests
     {
         public bool ReturnMissingDownloadUrl { get; set; }
 
-        public Task<Drive> GetDriveInformationAsync(string driveId) => throw new NotImplementedException();
-        public Task<User> GetOneDriveUserInformationAsync() => throw new NotImplementedException();
-        public Task<IDriveItemChildrenCollectionPage?> GetChildrenOfItemAsync(string driveId, string itemId) => throw new NotImplementedException();
-        public Task<DriveItem> GetUserRootDriveAsync() => throw new NotImplementedException();
-        public Task<IDriveSharedWithMeCollectionPage> GetSharedDrivesAsync() => throw new NotImplementedException();
-        public Task<Stream> GetOneDriveOwnerPhotoAsync() => throw new NotImplementedException();
+        public Task<Drive?> GetDriveInformationAsync(string driveId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<User?> GetOneDriveUserInformationAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<DriveItem>?> GetChildrenOfItemAsync(string driveId, string itemId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<DriveItem?> GetUserRootDriveAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<DriveItem>> GetSharedDrivesAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<Stream?> GetOneDriveOwnerPhotoAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
 
-        public Task<DriveItem> GetItemInformationAsync(string driveId, string itemId)
+        public Task<DriveItem?> GetItemInformationAsync(string driveId, string itemId, CancellationToken cancellationToken = default)
         {
             DriveItem item = new()
             {
@@ -318,7 +318,7 @@ public class VideoPlayerPageViewModelTests
                         ["@microsoft.graph.downloadUrl"] = $"https://example.invalid/{itemId}"
                     }
             };
-            return Task.FromResult(item);
+            return Task.FromResult<DriveItem?>(item);
         }
     }
 
