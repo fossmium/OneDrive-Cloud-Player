@@ -1,33 +1,44 @@
 # Building and running OneDrive Cloud Player
 
-The app uses C#/XAML on UWP, Microsoft Graph and MSAL for OneDrive access, and LibVLC for playback.
+The app uses C#/XAML on **WinUI 3 (Windows App SDK)** targeting **.NET 10**, with a platform-agnostic `OneDrive-Cloud-Player.Core` library for Microsoft Graph, MSAL authentication, caching, settings, and ViewModels, and `LibVLCSharp.WinUI` + `VideoLAN.LibVLC.Windows` for media playback.
 
-Use Visual Studio 2019 or 2022 with the UWP development tools and the Windows 10 SDK version 10.0.19041.0. Visual Studio 2022 has been verified for the Debug x64 build and local deployment. The project's minimum supported Windows version is 10.0.18362.0. The .NET SDK alone (`dotnet build` or `dotnet run`) does not provide the UWP build and deployment tools.
+## Prerequisites
 
-## Run locally
+- Windows 10 (version 1903 / build 18362 or newer) or Windows 11.
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (supports building and running from the CLI without Visual Studio).
+- Optional: Visual Studio 2022+ with the **Windows application development** workload for IDE debugging and MSIX Store publishing.
 
-1. Enable Developer Mode in Windows Settings if it isn't already enabled.
-2. Open `OneDrive-Cloud-Player.sln` in Visual Studio and select **Debug**, **x64**, and **Local Machine**.
-3. Press **F5** to build, deploy, and launch the app. Debug builds disable package signing and bundling, so local development does not require a signing certificate.
+## Run locally (Unpackaged — default)
 
-If you aren't already signed in, the app opens its sign-in screen. With a valid cached sign-in, it opens the OneDrive browser instead. A Microsoft account is needed to browse OneDrive and stream media.
+Unpackaged builds are the default for fast local development and standalone releases (no MSIX signing certificate or Developer Mode required).
 
-### Build and deploy from a terminal
-
-Open **Developer PowerShell for VS 2022** (Windows PowerShell), change to the repository root, then run:
+### From a terminal
 
 ```powershell
-MSBuild.exe .\OneDrive-Cloud-Player.sln /restore /p:Configuration=Debug /p:Platform=x64
-if ($LASTEXITCODE -ne 0) { throw "Build failed. Deployment stopped." }
-Add-AppxPackage -Register .\OneDrive-Cloud-Player\bin\x64\Debug\AppX\AppxManifest.xml -ErrorAction Stop
+dotnet build .\OneDrive-Cloud-Player\OneDrive-Cloud-Player.csproj -p:Platform=x64
+.\OneDrive-Cloud-Player\bin\x64\Debug\net10.0-windows10.0.19041.0\OneDrive-Cloud-Player.exe
 ```
 
-Launch **Cloud Player for OneDrive** from the Windows Start menu. Register the generated app layout as above, rather than trying to install the unsigned Debug `.msix` directly. If a Store copy is also installed, Visual Studio's **F5** reliably selects the development build.
+### From Visual Studio
 
-The project explicitly disables nullable reference types to match UWP's C# 7.3 default, even when a parent `Directory.Build.props` enables them for other repositories.
+1. Open `OneDrive-Cloud-Player.sln`.
+2. Select **Debug**, **x64** (or **x86** / **ARM64**), and the **OneDrive-Cloud-Player (Unpackaged)** launch profile.
+3. Press **F5** to build and launch.
 
-### Playback limitation
+If you aren't already signed in, the app opens its sign-in screen and authenticates via Windows Web Account Manager (WAM) on Windows (falling back to the system browser on `http://localhost` when WAM is unavailable, such as on future Linux builds). Your token cache, settings (`settings.json`), and folder cache (`graphcache.json`) are stored under `%LOCALAPPDATA%\OneDrive-Cloud-Player`.
 
-The pinned UWP LibVLC package can encounter HTTPS certificate errors when opening OneDrive media URLs. A successful build and launch does not guarantee working media playback.
+## Building an MSIX package (Packaged release)
 
-From there on, you can choose to deploy the built app packages locally, or sign them with your own certificate following [this guide](https://github.com/TimGels/OneDrive-Cloud-Player/wiki/Installing-the-self-signed-version-of-OneDrive-Cloud-Player).
+To build an MSIX package for sideloading or Microsoft Store distribution, pass `-p:WindowsPackageType=MSIX`:
+
+```powershell
+dotnet build .\OneDrive-Cloud-Player\OneDrive-Cloud-Player.csproj -c Release -p:Platform=x64 -p:WindowsPackageType=MSIX -p:GenerateAppxPackageOnBuild=true -p:AppxPackageSigningEnabled=false
+```
+
+To sign the MSIX package with your own certificate, omit `-p:AppxPackageSigningEnabled=false` (or use Visual Studio's **Project → Publish → Create App Packages**) and follow [this guide](https://github.com/TimGels/OneDrive-Cloud-Player/wiki/Installing-the-self-signed-version-of-OneDrive-Cloud-Player).
+
+## Running tests
+
+```powershell
+dotnet test .\OneDrive-Cloud-Player.Core.Tests\OneDrive-Cloud-Player.Core.Tests.csproj
+```

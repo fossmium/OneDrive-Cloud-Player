@@ -1,23 +1,44 @@
-﻿using Microsoft.Extensions.DependencyInjection;
-using OneDrive_Cloud_Player.ViewModels;
-using Windows.UI.Xaml.Controls;
-using Windows.UI.Xaml.Navigation;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Navigation;
+using OneDrive_Cloud_Player.Core.ViewModels;
 
 namespace OneDrive_Cloud_Player.Views
 {
-    public sealed partial class MainPage
+    public sealed partial class MainPage : Page
     {
+        public MainPageViewModel ViewModel { get; }
+
         public MainPage()
         {
-            this.InitializeComponent();
-            var container = App.Current.Container;
-            DataContext = ActivatorUtilities.GetServiceOrCreateInstance(container, typeof(MainPageViewModel));
+            InitializeComponent();
+            ViewModel = App.Current.Services.GetRequiredService<MainPageViewModel>();
+            DataContext = ViewModel;
         }
 
-        /// <summary>
-        /// Gets called when navigating from this page.
-        /// </summary>
-        /// <param name="e"></param>
+        private void GoToParentBox_PointerPressed(object sender, PointerRoutedEventArgs e)
+        {
+            if (ViewModel.ToParentFolderCommand.CanExecute(null))
+            {
+                ViewModel.ToParentFolderCommand.Execute(null);
+            }
+        }
+
+        private void ExplorerListBox_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+        {
+            if (ViewModel.GetChildrenFomItemCommand.CanExecute(null))
+            {
+                ViewModel.GetChildrenFomItemCommand.Execute(null);
+            }
+        }
+
+        protected override void OnNavigatedTo(NavigationEventArgs e)
+        {
+            base.OnNavigatedTo(e);
+            _ = ViewModel.EnsureLoadedAsync();
+        }
+
         protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
         {
             base.OnNavigatingFrom(e);
@@ -26,17 +47,16 @@ namespace OneDrive_Cloud_Player.Views
             {
                 ResetPageCache();
             }
-
         }
 
-        /// <summary>
-        /// Clears the cache of the pages that have "NavigationCacheMode" set to "enabled".
-        /// </summary>
         private void ResetPageCache()
         {
-            var cacheSize = ((Frame)Parent).CacheSize;
-            ((Frame)Parent).CacheSize = 0;
-            ((Frame)Parent).CacheSize = cacheSize;
+            if (Frame is not null)
+            {
+                int cacheSize = Frame.CacheSize;
+                Frame.CacheSize = 0;
+                Frame.CacheSize = cacheSize;
+            }
         }
     }
 }

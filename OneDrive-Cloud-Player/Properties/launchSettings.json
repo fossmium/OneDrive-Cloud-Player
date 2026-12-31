@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "OneDrive-Cloud-Player (Unpackaged)": {
+      "commandName": "Project"
+    },
+    "OneDrive-Cloud-Player (Package)": {
+      "commandName": "MsixPackage"
+    }
+  }
+}
