@@ -14,6 +14,7 @@ public class CacheHelper
     private readonly IGraphAuthService _auth;
     private readonly JsonHandler _jsonHandler;
     private readonly object _cacheLock = new();
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
 
     public string? CurrentUserId { get; private set; }
     public OneDriveCache? CurrentUserCache { get; private set; }
@@ -128,13 +129,21 @@ public class CacheHelper
 
     public async Task WriteGraphCacheAsync()
     {
-        string jsonToWrite;
-        lock (_cacheLock)
+        await _writeLock.WaitAsync().ConfigureAwait(false);
+        try
         {
-            jsonToWrite = JsonConvert.SerializeObject(Cache, Formatting.None);
-        }
+            string jsonToWrite;
+            lock (_cacheLock)
+            {
+                jsonToWrite = JsonConvert.SerializeObject(Cache, Formatting.None);
+            }
 
-        await _jsonHandler.WriteJsonAsync(jsonToWrite, CacheFileName).ConfigureAwait(false);
+            await _jsonHandler.WriteJsonAsync(jsonToWrite, CacheFileName).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
     }
 
     public async Task<List<CachedDrive>> GetDrivesAsync()
@@ -278,22 +287,36 @@ public class CacheHelper
 
             if (cachedChildren.Count == 0)
             {
-                List<CachedDriveItem> freshItems = await GetDriveChildrenFromGraphAsync(selectedDriveId, itemId).ConfigureAwait(false);
+                List<CachedDriveItem>? freshItems = await GetDriveChildrenFromGraphAsync(selectedDriveId, itemId).ConfigureAwait(false);
+                if (freshItems is null)
+                {
+                    return null;
+                }
+
                 lock (_cacheLock)
                 {
-                    driveToSearch.ItemList = freshItems;
+                    CachedDrive? currentDrive = CurrentUserCache?.Drives.FirstOrDefault(
+                        drive => drive.DriveId.Equals(selectedDriveId, StringComparison.Ordinal)
+                                 && drive.Id.Equals(itemId, StringComparison.Ordinal));
+                    if (currentDrive is not null)
+                    {
+                        currentDrive.ItemList.RemoveAll(item => item.ParentItemId.Equals(itemId, StringComparison.Ordinal));
+                        currentDrive.ItemList.AddRange(freshItems);
+                    }
                 }
 
                 await WriteGraphCacheAsync().ConfigureAwait(false);
-                return freshItems;
+                return freshItems.ToList();
             }
 
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    await UpdateDriveChildrenCacheAsync(selectedDriveId, itemId).ConfigureAwait(false);
-                    await WriteGraphCacheAsync().ConfigureAwait(false);
+                    if (await UpdateDriveChildrenCacheAsync(selectedDriveId, itemId).ConfigureAwait(false))
+                    {
+                        await WriteGraphCacheAsync().ConfigureAwait(false);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -309,12 +332,12 @@ public class CacheHelper
         }
     }
 
-    public async Task<List<CachedDriveItem>> GetDriveChildrenFromGraphAsync(string selectedDriveId, string itemId)
+    public async Task<List<CachedDriveItem>?> GetDriveChildrenFromGraphAsync(string selectedDriveId, string itemId)
     {
         IDriveItemChildrenCollectionPage? page = await _graph.GetChildrenOfItemAsync(selectedDriveId, itemId).ConfigureAwait(false);
         if (page is null)
         {
-            return new List<CachedDriveItem>();
+            return null;
         }
 
         List<CachedDriveItem> driveChildren = new();
@@ -331,9 +354,13 @@ public class CacheHelper
         return driveChildren;
     }
 
-    public async Task UpdateDriveChildrenCacheAsync(string selectedDriveId, string itemId)
+    public async Task<bool> UpdateDriveChildrenCacheAsync(string selectedDriveId, string itemId)
     {
-        List<CachedDriveItem> newlyFetchedItems = await GetDriveChildrenFromGraphAsync(selectedDriveId, itemId).ConfigureAwait(false);
+        List<CachedDriveItem>? newlyFetchedItems = await GetDriveChildrenFromGraphAsync(selectedDriveId, itemId).ConfigureAwait(false);
+        if (newlyFetchedItems is null)
+        {
+            return false;
+        }
 
         lock (_cacheLock)
         {
@@ -342,15 +369,16 @@ public class CacheHelper
                      && d.Id.Equals(itemId, StringComparison.Ordinal));
             if (drive is null)
             {
-                return;
+                return false;
             }
 
             drive.ItemList.RemoveAll(currentItem => currentItem.ParentItemId.Equals(itemId, StringComparison.Ordinal));
             drive.ItemList.AddRange(newlyFetchedItems);
+            return true;
         }
     }
 
-    public async Task<List<CachedDriveItem>> GetCachedChildrenFromItemAsync(CachedDrive selectedDrive, string itemId)
+    public async Task<List<CachedDriveItem>?> GetCachedChildrenFromItemAsync(CachedDrive selectedDrive, string itemId)
     {
         List<CachedDriveItem> childrenFromItem;
         lock (_cacheLock)
@@ -365,7 +393,12 @@ public class CacheHelper
 
         if (childrenFromItem.Count == 0)
         {
-            childrenFromItem = await GetItemChildrenFromGraphAsync(selectedDrive.DriveId, itemId).ConfigureAwait(false);
+            List<CachedDriveItem>? freshItems = await GetItemChildrenFromGraphAsync(selectedDrive.DriveId, itemId).ConfigureAwait(false);
+            if (freshItems is null)
+            {
+                return null;
+            }
+
             lock (_cacheLock)
             {
                 CachedDrive? drive = CurrentUserCache?.Drives.FirstOrDefault(
@@ -374,20 +407,22 @@ public class CacheHelper
                 if (drive is not null)
                 {
                     drive.ItemList.RemoveAll(item => item.ParentItemId.Equals(itemId, StringComparison.Ordinal));
-                    drive.ItemList.AddRange(childrenFromItem);
+                    drive.ItemList.AddRange(freshItems);
                 }
             }
 
             await WriteGraphCacheAsync().ConfigureAwait(false);
-            return childrenFromItem;
+            return freshItems.ToList();
         }
 
         _ = Task.Run(async () =>
         {
             try
             {
-                await UpdateItemChildrenCacheAsync(selectedDrive.DriveId, selectedDrive.Id, itemId).ConfigureAwait(false);
-                await WriteGraphCacheAsync().ConfigureAwait(false);
+                if (await UpdateItemChildrenCacheAsync(selectedDrive.DriveId, selectedDrive.Id, itemId).ConfigureAwait(false))
+                {
+                    await WriteGraphCacheAsync().ConfigureAwait(false);
+                }
             }
             catch (Exception ex)
             {
@@ -398,12 +433,12 @@ public class CacheHelper
         return childrenFromItem;
     }
 
-    public async Task<List<CachedDriveItem>> GetItemChildrenFromGraphAsync(string driveId, string itemId)
+    public async Task<List<CachedDriveItem>?> GetItemChildrenFromGraphAsync(string driveId, string itemId)
     {
         IDriveItemChildrenCollectionPage? page = await _graph.GetChildrenOfItemAsync(driveId, itemId).ConfigureAwait(false);
         if (page is null)
         {
-            return new List<CachedDriveItem>();
+            return null;
         }
 
         List<CachedDriveItem> childrenFromItem = new();
@@ -420,9 +455,13 @@ public class CacheHelper
         return childrenFromItem;
     }
 
-    public async Task UpdateItemChildrenCacheAsync(string driveId, string driveItemId, string itemId)
+    public async Task<bool> UpdateItemChildrenCacheAsync(string driveId, string driveItemId, string itemId)
     {
-        List<CachedDriveItem> itemsFromGraph = await GetItemChildrenFromGraphAsync(driveId, itemId).ConfigureAwait(false);
+        List<CachedDriveItem>? itemsFromGraph = await GetItemChildrenFromGraphAsync(driveId, itemId).ConfigureAwait(false);
+        if (itemsFromGraph is null)
+        {
+            return false;
+        }
 
         lock (_cacheLock)
         {
@@ -431,11 +470,12 @@ public class CacheHelper
                      && d.Id.Equals(driveItemId, StringComparison.Ordinal));
             if (drive is null)
             {
-                return;
+                return false;
             }
 
             drive.ItemList.RemoveAll(item => item.ParentItemId.Equals(itemId, StringComparison.Ordinal));
             drive.ItemList.AddRange(itemsFromGraph);
+            return true;
         }
     }
 
@@ -503,11 +543,16 @@ public class CacheHelper
 
     public bool IsParentChildOfDrive(CachedDrive selectedDriveFolder, string parentId)
     {
+        if (!selectedDriveFolder.Id.Equals(parentId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         lock (_cacheLock)
         {
             return CurrentUserCache?.Drives.Any(
                 d => selectedDriveFolder.DriveId.Equals(d.DriveId, StringComparison.Ordinal)
-                     && d.Id.Equals(parentId, StringComparison.Ordinal)) ?? false;
+                     && selectedDriveFolder.Id.Equals(d.Id, StringComparison.Ordinal)) ?? false;
         }
     }
 

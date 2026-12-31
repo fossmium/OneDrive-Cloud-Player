@@ -49,6 +49,62 @@ public class JsonSettingsServiceTests : IDisposable
         Assert.True(service.ShowDefaultSubtitles);
     }
 
+    [Fact]
+    public void LegacySettingsProvider_ImportsOnceWhenFileDoesNotExist()
+    {
+        int providerCalls = 0;
+        JsonSettingsService firstRun = new(_tempDir, () =>
+        {
+            providerCalls++;
+            return new JsonSettingsService.InitialSettings(MediaVolume: 42, ShowDefaultSubtitles: false);
+        });
+
+        Assert.Equal(1, providerCalls);
+        Assert.Equal(42, firstRun.MediaVolume);
+        Assert.False(firstRun.ShowDefaultSubtitles);
+
+        JsonSettingsService secondRun = new(_tempDir, () =>
+        {
+            providerCalls++;
+            return new JsonSettingsService.InitialSettings(MediaVolume: 99, ShowDefaultSubtitles: true);
+        });
+
+        Assert.Equal(1, providerCalls);
+        Assert.Equal(42, secondRun.MediaVolume);
+        Assert.False(secondRun.ShowDefaultSubtitles);
+    }
+
+    [Fact]
+    public async Task SeparateInstances_UseUniqueTempFilesDuringConcurrentWrites()
+    {
+        JsonSettingsService first = new(_tempDir);
+        JsonSettingsService second = new(_tempDir);
+
+        Task[] tasks =
+        [
+            Task.Run(() =>
+            {
+                for (int i = 1; i <= 20; i++)
+                {
+                    first.MediaVolume = i;
+                }
+            }),
+            Task.Run(() =>
+            {
+                for (int i = 21; i <= 40; i++)
+                {
+                    second.MediaVolume = i;
+                }
+            })
+        ];
+
+        await Task.WhenAll(tasks);
+
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
+        JsonSettingsService reader = new(_tempDir);
+        Assert.InRange(reader.MediaVolume, 1, 40);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir))

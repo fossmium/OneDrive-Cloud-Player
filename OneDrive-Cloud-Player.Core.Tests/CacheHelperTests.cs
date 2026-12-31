@@ -120,6 +120,116 @@ public class CacheHelperTests : IDisposable
         Assert.All(sessionState.PlayableMediaItems, item => Assert.False(item.IsFolder));
     }
 
+    [Fact]
+    public async Task GetCachedChildrenFromDriveAsync_UpdatesLiveDriveAfterConcurrentRefresh_AndReturnsSeparateList()
+    {
+        TaskCompletionSource<IDriveItemChildrenCollectionPage?> childrenFetchGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        FakeGraphService graph = new()
+        {
+            RootDrive = new DriveItem
+            {
+                Id = "root-id",
+                Folder = new Folder { ChildCount = 1 },
+                ParentReference = new ItemReference { DriveId = "drive-1" }
+            },
+            ChildrenFactory = (_, _) => childrenFetchGate.Task
+        };
+
+        CacheHelper helper = CreateCacheHelper(graph);
+        await helper.InitializeAsync(hasAlreadyLoggedIn: false);
+        helper.CurrentUserCache!.Drives.Add(new CachedDrive
+        {
+            DriveId = "drive-1",
+            Id = "root-id",
+            DriveName = "Your Drive"
+        });
+
+        Task<List<CachedDriveItem>?> fetchTask = helper.GetCachedChildrenFromDriveAsync("drive-1", "root-id");
+
+        // Replace the cached CachedDrive instance while children fetch is in flight.
+        await helper.UpdateDriveCacheAsync();
+
+        DriveItemChildrenCollectionPage page = new();
+        page.Add(new DriveItem
+        {
+            Id = "vid-1",
+            Name = "clip.mp4",
+            Size = 512,
+            File = new Microsoft.Graph.File { MimeType = "video/mp4" }
+        });
+        childrenFetchGate.SetResult(page);
+
+        List<CachedDriveItem>? returned = await fetchTask;
+        Assert.NotNull(returned);
+        Assert.Single(returned);
+
+        CachedDrive liveDrive = Assert.Single(helper.CurrentUserCache.Drives);
+        Assert.Single(liveDrive.ItemList);
+        Assert.Equal("vid-1", liveDrive.ItemList[0].ItemId);
+        Assert.NotSame(liveDrive.ItemList, returned);
+    }
+
+    [Fact]
+    public async Task UpdateChildrenCache_PreservesCachedChildrenWhenGraphFails()
+    {
+        FakeGraphService graph = new()
+        {
+            ChildrenFactory = (_, _) => Task.FromResult<IDriveItemChildrenCollectionPage?>(null)
+        };
+        CacheHelper helper = CreateCacheHelper(graph);
+        await helper.InitializeAsync(hasAlreadyLoggedIn: false);
+
+        CachedDrive drive = new()
+        {
+            DriveId = "drive-1",
+            Id = "root-id",
+            DriveName = "Your Drive",
+            ItemList =
+            [
+                new CachedDriveItem { ItemId = "folder-1", ParentItemId = "root-id", Name = "Folder", IsFolder = true },
+                new CachedDriveItem { ItemId = "vid-1", ParentItemId = "folder-1", Name = "ep1.mkv", IsFolder = false }
+            ]
+        };
+        helper.CurrentUserCache!.Drives.Add(drive);
+
+        bool driveUpdated = await helper.UpdateDriveChildrenCacheAsync("drive-1", "root-id");
+        bool itemUpdated = await helper.UpdateItemChildrenCacheAsync("drive-1", "root-id", "folder-1");
+
+        Assert.False(driveUpdated);
+        Assert.False(itemUpdated);
+        Assert.Equal(2, drive.ItemList.Count);
+    }
+
+    [Fact]
+    public async Task IsParentChildOfDrive_RequiresSelectedRootId_NotNestedSharedFolderOnSameDrive()
+    {
+        CacheHelper helper = CreateCacheHelper();
+        await helper.InitializeAsync(hasAlreadyLoggedIn: false);
+
+        CachedDrive ancestorRoot = new() { DriveId = "shared-drive", Id = "ancestor-id", DriveName = "Anime" };
+        CachedDrive nestedShared = new() { DriveId = "shared-drive", Id = "nested-id", DriveName = "Season 1" };
+        helper.CurrentUserCache!.Drives.Add(ancestorRoot);
+        helper.CurrentUserCache.Drives.Add(nestedShared);
+
+        Assert.False(helper.IsParentChildOfDrive(ancestorRoot, "nested-id"));
+        Assert.True(helper.IsParentChildOfDrive(ancestorRoot, "ancestor-id"));
+    }
+
+    [Fact]
+    public async Task JsonHandler_ConcurrentWritesFromSeparateInstances_DoNotCollideOnTempFile()
+    {
+        JsonHandler first = new(_tempDir);
+        JsonHandler second = new(_tempDir);
+
+        await Task.WhenAll(
+            Enumerable.Range(0, 15).Select(i => first.WriteJsonAsync($"{{\"a\":{i}}}", "graphcache.json"))
+                .Concat(Enumerable.Range(0, 15).Select(i => second.WriteJsonAsync($"{{\"b\":{i}}}", "graphcache.json"))));
+
+        Assert.Empty(System.IO.Directory.GetFiles(_tempDir, "*.tmp"));
+        string? content = await first.ReadJsonAsync("graphcache.json");
+        Assert.NotNull(content);
+    }
+
     private CacheHelper CreateCacheHelper(FakeGraphService? graph = null)
         => new(graph ?? new FakeGraphService(), new FakeAuthService(), new JsonHandler(_tempDir));
 
@@ -150,9 +260,14 @@ public class CacheHelperTests : IDisposable
             ParentReference = new ItemReference { DriveId = "drive-1" }
         };
 
+        public Func<string, string, Task<IDriveItemChildrenCollectionPage?>>? ChildrenFactory { get; set; }
+
         public Task<Drive> GetDriveInformationAsync(string driveId) => throw new NotImplementedException();
         public Task<User> GetOneDriveUserInformationAsync() => throw new NotImplementedException();
-        public Task<IDriveItemChildrenCollectionPage?> GetChildrenOfItemAsync(string driveId, string itemId) => Task.FromResult<IDriveItemChildrenCollectionPage?>(null);
+        public Task<IDriveItemChildrenCollectionPage?> GetChildrenOfItemAsync(string driveId, string itemId)
+            => ChildrenFactory is not null
+                ? ChildrenFactory(driveId, itemId)
+                : Task.FromResult<IDriveItemChildrenCollectionPage?>(null);
         public Task<DriveItem> GetUserRootDriveAsync() => Task.FromResult(RootDrive);
         public Task<IDriveSharedWithMeCollectionPage> GetSharedDrivesAsync() => Task.FromResult<IDriveSharedWithMeCollectionPage>(new DriveSharedWithMeCollectionPage());
         public Task<Stream> GetOneDriveOwnerPhotoAsync() => throw new NotImplementedException();

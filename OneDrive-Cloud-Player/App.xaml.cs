@@ -38,7 +38,7 @@ namespace OneDrive_Cloud_Player
 
             // Core cross-platform services
             services.AddSingleton<JsonHandler>(_ => new JsonHandler());
-            services.AddSingleton<ISettingsService>(_ => new JsonSettingsService());
+            services.AddSingleton<ISettingsService>(_ => new JsonSettingsService(legacySettingsProvider: LegacyUwpSettingsImporter.TryRead));
             services.AddSingleton<IMediaSessionState, MediaSessionState>();
             services.AddSingleton<IGraphAuthService>(_ => new GraphAuthHelper(configureBuilder: builder =>
             {

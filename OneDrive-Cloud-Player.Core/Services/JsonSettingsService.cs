@@ -6,17 +6,19 @@ namespace OneDrive_Cloud_Player.Core.Services;
 
 public class JsonSettingsService : ISettingsService
 {
+    public sealed record InitialSettings(int? MediaVolume, bool? ShowDefaultSubtitles);
+
     private const string SettingsFileName = "settings.json";
     private readonly string _settingsFilePath;
     private readonly object _lock = new();
     private SettingsData _data;
 
-    public JsonSettingsService(string? baseDirectory = null)
+    public JsonSettingsService(string? baseDirectory = null, Func<InitialSettings?>? legacySettingsProvider = null)
     {
         string directory = baseDirectory ?? AppStoragePaths.GetAppDataDirectory();
         Directory.CreateDirectory(directory);
         _settingsFilePath = Path.Combine(directory, SettingsFileName);
-        _data = Load();
+        _data = Load(legacySettingsProvider);
     }
 
     public int MediaVolume
@@ -68,11 +70,12 @@ public class JsonSettingsService : ISettingsService
         }
     }
 
-    private SettingsData Load()
+    private SettingsData Load(Func<InitialSettings?>? legacySettingsProvider)
     {
-        try
+        bool fileExists = File.Exists(_settingsFilePath);
+        if (fileExists)
         {
-            if (File.Exists(_settingsFilePath))
+            try
             {
                 string json = File.ReadAllText(_settingsFilePath);
                 SettingsData? parsed = JsonConvert.DeserializeObject<SettingsData>(json);
@@ -82,30 +85,77 @@ public class JsonSettingsService : ISettingsService
                     return parsed;
                 }
             }
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"Failed to load settings.json, falling back to defaults: {ex.Message}");
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Failed to load settings.json, falling back to defaults: {ex.Message}");
+            }
         }
 
-        SettingsData defaults = new();
-        _data = defaults;
+        SettingsData initial = new();
+        if (!fileExists && legacySettingsProvider is not null)
+        {
+            try
+            {
+                InitialSettings? legacy = legacySettingsProvider();
+                if (legacy is not null)
+                {
+                    if (legacy.MediaVolume.HasValue)
+                    {
+                        initial.MediaVolume = Math.Clamp(legacy.MediaVolume.Value, 0, 100);
+                    }
+
+                    if (legacy.ShowDefaultSubtitles.HasValue)
+                    {
+                        initial.ShowDefaultSubtitles = legacy.ShowDefaultSubtitles.Value;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Failed to import legacy settings, using defaults: {ex.Message}");
+            }
+        }
+
+        _data = initial;
         SaveLocked();
-        return defaults;
+        return initial;
     }
 
     private void SaveLocked()
     {
+        string tempPath = $"{_settingsFilePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            string tempPath = _settingsFilePath + ".tmp";
             string json = JsonConvert.SerializeObject(_data, Formatting.Indented);
             File.WriteAllText(tempPath, json);
-            File.Move(tempPath, _settingsFilePath, overwrite: true);
+            const int maxReplaceAttempts = 5;
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tempPath, _settingsFilePath, overwrite: true);
+                    break;
+                }
+                catch (Exception ex) when (attempt < maxReplaceAttempts && (ex is IOException or UnauthorizedAccessException))
+                {
+                    Thread.Sleep(10 * attempt);
+                }
+            }
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"Failed to persist settings.json: {ex.Message}");
+            try
+            {
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup of orphaned temp files.
+            }
         }
     }
 

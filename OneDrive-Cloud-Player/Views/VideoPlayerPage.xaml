@@ -262,6 +262,7 @@
                         </Grid>
 
                         <Slider
+                            x:Name="VolumeSlider"
                             Visibility="Visible"
                             VerticalAlignment="Center"
                             Grid.Column="1"

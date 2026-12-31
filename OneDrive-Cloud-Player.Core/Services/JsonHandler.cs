@@ -41,19 +41,52 @@ public class JsonHandler
     public async Task WriteJsonAsync(string jsonToWrite, string fileName)
     {
         string fullPath = Path.Combine(_baseDirectory, fileName);
-        string tempPath = fullPath + ".tmp";
+        string tempPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
 
         await _ioLock.WaitAsync().ConfigureAwait(false);
         try
         {
             Directory.CreateDirectory(_baseDirectory);
             await File.WriteAllTextAsync(tempPath, jsonToWrite).ConfigureAwait(false);
-            File.Move(tempPath, fullPath, overwrite: true);
+            const int maxReplaceAttempts = 5;
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tempPath, fullPath, overwrite: true);
+                    break;
+                }
+                catch (Exception ex) when (attempt < maxReplaceAttempts && (ex is IOException or UnauthorizedAccessException))
+                {
+                    await Task.Delay(10 * attempt).ConfigureAwait(false);
+                }
+            }
+
             Debug.WriteLine($" + Written JSON to {fileName}.");
+        }
+        catch
+        {
+            TryDeleteFile(tempPath);
+            throw;
         }
         finally
         {
             _ioLock.Release();
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup of orphaned temp files.
         }
     }
 }

@@ -247,10 +247,14 @@ public class MainPageViewModel : ObservableObject
 
         if (SelectedExplorerItem.IsFolder)
         {
-            ParentItem = SelectedExplorerItem;
-            string itemId = SelectedExplorerItem.ItemId;
+            CachedDriveItem folderItem = SelectedExplorerItem;
+            List<CachedDriveItem>? driveItems = await _cacheHelper.GetCachedChildrenFromItemAsync(SelectedDriveFolder, folderItem.ItemId);
+            if (driveItems is null)
+            {
+                return;
+            }
 
-            List<CachedDriveItem> driveItems = await _cacheHelper.GetCachedChildrenFromItemAsync(SelectedDriveFolder, itemId);
+            ParentItem = folderItem;
             Debug.WriteLine(" + Loaded folder.");
 
             ExplorerItemsList = driveItems;

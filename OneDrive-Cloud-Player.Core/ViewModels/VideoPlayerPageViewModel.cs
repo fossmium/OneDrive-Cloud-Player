@@ -48,7 +48,7 @@ public class VideoPlayerPageViewModel : ObservableObject, IDisposable, INavigabl
     private bool _isMediaControlGridVisible = true;
     private bool _isPreviousMediaButtonVisible;
     private bool _isNextMediaButtonVisible;
-    private bool _isBackBtnEnabled;
+    private bool _isBackBtnEnabled = true;
     private MediaTrack? _selectedSubtitleTrack;
     private ObservableCollection<MediaTrack> _subtitleTracks = new();
     private MediaTrack? _selectedAudioTrack;
@@ -143,7 +143,8 @@ public class VideoPlayerPageViewModel : ObservableObject, IDisposable, INavigabl
         get => _selectedSubtitleTrack;
         set
         {
-            if (SetProperty(ref _selectedSubtitleTrack, value) && value.HasValue && _playback.IsInitialized)
+            SetProperty(ref _selectedSubtitleTrack, value);
+            if (value.HasValue && _playback.IsInitialized)
             {
                 _playback.SetSubtitleTrack(value.Value.Id);
             }
@@ -161,7 +162,8 @@ public class VideoPlayerPageViewModel : ObservableObject, IDisposable, INavigabl
         get => _selectedAudioTrack;
         set
         {
-            if (SetProperty(ref _selectedAudioTrack, value) && value.HasValue && _playback.IsInitialized)
+            SetProperty(ref _selectedAudioTrack, value);
+            if (value.HasValue && _playback.IsInitialized)
             {
                 _playback.SetAudioTrack(value.Value.Id);
             }
@@ -380,8 +382,16 @@ public class VideoPlayerPageViewModel : ObservableObject, IDisposable, INavigabl
 
     private void ReloadIntervalTimer_Elapsed(object? sender, ElapsedEventArgs e)
     {
+        MarkSessionExpired();
+    }
+
+    internal void MarkSessionExpired()
+    {
         _invalidOneDriveSession = true;
     }
+
+    internal bool IsSessionExpired => _invalidOneDriveSession;
+    internal bool IsReloading => _isReloading;
 
     private void FileNameOverlayTimer_Elapsed(object? sender, ElapsedEventArgs e)
     {
@@ -409,16 +419,16 @@ public class VideoPlayerPageViewModel : ObservableObject, IDisposable, INavigabl
         return null;
     }
 
-    private async Task PlayMediaAsync(long startTimeMs = 0)
+    private async Task<bool> PlayMediaAsync(long startTimeMs = 0, bool isReload = false)
     {
         if (_mediaWrapper is null || _disposed)
         {
-            return;
+            return false;
         }
 
         CheckPreviousNextMediaInList();
 
-        if (startTimeMs == 0)
+        if (!isReload)
         {
             FileName = _mediaWrapper.CachedDriveItem.Name;
             IsFileNameOverlayVisible = true;
@@ -427,17 +437,29 @@ public class VideoPlayerPageViewModel : ObservableObject, IDisposable, INavigabl
             _fileNameOverlayTimer.Start();
         }
 
-        _reloadIntervalTimer.Interval = 2 * 60 * 1000;
-        _reloadIntervalTimer.Start();
+        string? mediaDownloadUrl;
+        try
+        {
+            mediaDownloadUrl = await RetrieveDownloadUrlAsync(_mediaWrapper);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"PlayMediaAsync: Failed to retrieve download URL: {ex.Message}");
+            return false;
+        }
 
-        string? mediaDownloadUrl = await RetrieveDownloadUrlAsync(_mediaWrapper);
         if (string.IsNullOrEmpty(mediaDownloadUrl) || _disposed || !_playback.IsInitialized)
         {
             Debug.WriteLine("PlayMediaAsync: Unable to start media playback.");
-            return;
+            return false;
         }
 
+        _invalidOneDriveSession = false;
+        _reloadIntervalTimer.Interval = 2 * 60 * 1000;
+        _reloadIntervalTimer.Start();
+
         _playback.Play(new Uri(mediaDownloadUrl), startTimeMs);
+        return true;
     }
 
     private void SetMediaVolume(int volumeLevel)
@@ -497,21 +519,28 @@ public class VideoPlayerPageViewModel : ObservableObject, IDisposable, INavigabl
             return;
         }
 
+        long targetTimeMs = Convert.ToInt64(Math.Max(0, timeMs));
         if (_invalidOneDriveSession)
         {
             Debug.WriteLine(" + OneDrive link expired. Reloading media.");
-            _ = ReloadCurrentMediaAsync();
+            TimeLineValue = targetTimeMs;
+            _ = ReloadCurrentMediaAsync(targetTimeMs);
             return;
         }
 
-        _playback.Time = Convert.ToInt64(Math.Max(0, timeMs));
+        _playback.Time = targetTimeMs;
     }
 
-    public async Task ReloadCurrentMediaAsync()
+    public Task ReloadCurrentMediaAsync() => ReloadCurrentMediaAsync(TimeLineValue);
+
+    public async Task ReloadCurrentMediaAsync(long startTimeMs)
     {
         _isReloading = true;
-        await PlayMediaAsync(TimeLineValue);
-        _invalidOneDriveSession = false;
+        bool started = await PlayMediaAsync(startTimeMs, isReload: true);
+        if (!started)
+        {
+            _isReloading = false;
+        }
     }
 
     public void ChangePlayingState()

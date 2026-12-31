@@ -45,6 +45,7 @@ public class VideoPlayerPageViewModelTests
             new ImmediateDispatcher());
 
         vm.Activate(new MediaWrapper(ep1, "drive-1"));
+        Assert.True(vm.IsBackBtnEnabled);
         Assert.False(vm.IsPreviousMediaButtonVisible);
         Assert.True(vm.IsNextMediaButtonVisible);
 
@@ -68,13 +69,58 @@ public class VideoPlayerPageViewModelTests
         vm.SelectedAudioTrack = new MediaTrack(11, "English");
         vm.TimeLineValue = 45000;
 
+        int subtitleCallsBeforeReload = playback.SetSubtitleTrackCallCount;
+        int audioCallsBeforeReload = playback.SetAudioTrackCallCount;
+
         await vm.ReloadCurrentMediaAsync();
         Assert.Equal(45000, playback.LastStartTimeMs);
 
         playback.RaisePlaying();
-        await WaitUntilAsync(() => playback.LastSetSubtitleTrackId == 3 && playback.LastSetAudioTrackId == 11);
+        await WaitUntilAsync(() =>
+            playback.SetSubtitleTrackCallCount > subtitleCallsBeforeReload
+            && playback.SetAudioTrackCallCount > audioCallsBeforeReload);
+        Assert.Equal(3, playback.LastSetSubtitleTrackId);
+        Assert.Equal(11, playback.LastSetAudioTrackId);
         Assert.Equal(3, vm.SelectedSubtitleTrack?.Id);
         Assert.Equal(11, vm.SelectedAudioTrack?.Id);
+    }
+
+    [Fact]
+    public async Task ExpiredSessionSeek_ReloadsAtRequestedTarget_AndFailedReloadPreservesExpiredState()
+    {
+        FakePlaybackService playback = new();
+        FakeGraphService graph = new();
+        MediaSessionState sessionState = new();
+        CachedDriveItem ep1 = new() { ItemId = "ep1", Name = "Episode 1.mp4", IsFolder = false };
+        sessionState.SetCurrentFolderItems([ep1]);
+
+        using VideoPlayerPageViewModel vm = new(
+            playback,
+            graph,
+            new FakeSettingsService(),
+            sessionState,
+            new FakeNavigationService(),
+            new ImmediateDispatcher());
+
+        vm.Activate(new MediaWrapper(ep1, "drive-1"));
+        await vm.InitializePlaybackAsync(null);
+
+        playback.Time = 60_000;
+        vm.TimeLineValue = 60_000;
+        vm.MarkSessionExpired();
+
+        // Seeking forward 10s when expired must reload at 70s, not 60s.
+        vm.SeekForward(10_000);
+        await WaitUntilAsync(() => playback.LastStartTimeMs == 70_000 && !vm.IsSessionExpired);
+        Assert.Equal(70_000, vm.TimeLineValue);
+
+        // If a subsequent reload fails because no download URL is returned, keep expired state and clear reloading flag.
+        graph.ReturnMissingDownloadUrl = true;
+        vm.MarkSessionExpired();
+
+        await vm.ReloadCurrentMediaAsync();
+        Assert.True(vm.IsSessionExpired);
+        Assert.False(vm.IsReloading);
     }
 
     [Fact]
@@ -156,6 +202,8 @@ public class VideoPlayerPageViewModelTests
 
     private sealed class FakeGraphService : IGraphService
     {
+        public bool ReturnMissingDownloadUrl { get; set; }
+
         public Task<Drive> GetDriveInformationAsync(string driveId) => throw new NotImplementedException();
         public Task<User> GetOneDriveUserInformationAsync() => throw new NotImplementedException();
         public Task<IDriveItemChildrenCollectionPage?> GetChildrenOfItemAsync(string driveId, string itemId) => throw new NotImplementedException();
@@ -168,10 +216,12 @@ public class VideoPlayerPageViewModelTests
             DriveItem item = new()
             {
                 Id = itemId,
-                AdditionalData = new Dictionary<string, object>
-                {
-                    ["@microsoft.graph.downloadUrl"] = $"https://example.invalid/{itemId}"
-                }
+                AdditionalData = ReturnMissingDownloadUrl
+                    ? new Dictionary<string, object>()
+                    : new Dictionary<string, object>
+                    {
+                        ["@microsoft.graph.downloadUrl"] = $"https://example.invalid/{itemId}"
+                    }
             };
             return Task.FromResult(item);
         }
@@ -188,6 +238,8 @@ public class VideoPlayerPageViewModelTests
         public long LastStartTimeMs { get; private set; }
         public int? LastSetSubtitleTrackId { get; private set; }
         public int? LastSetAudioTrackId { get; private set; }
+        public int SetSubtitleTrackCallCount { get; private set; }
+        public int SetAudioTrackCallCount { get; private set; }
         public bool StopCalled { get; private set; }
         public bool Disposed { get; private set; }
 
@@ -233,10 +285,19 @@ public class VideoPlayerPageViewModelTests
 
         public IReadOnlyList<MediaTrack> GetEmbeddedSubtitleTracks() => SubtitleTracks;
         public MediaTrack? GetPreferredSubtitleTrack() => PreferredSubtitle;
-        public void SetSubtitleTrack(int trackId) => LastSetSubtitleTrackId = trackId;
+        public void SetSubtitleTrack(int trackId)
+        {
+            LastSetSubtitleTrackId = trackId;
+            SetSubtitleTrackCallCount++;
+        }
+
         public IReadOnlyList<MediaTrack> GetEmbeddedAudioTracks() => AudioTracks;
         public MediaTrack? GetPreferredAudioTrack() => PreferredAudio;
-        public void SetAudioTrack(int trackId) => LastSetAudioTrackId = trackId;
+        public void SetAudioTrack(int trackId)
+        {
+            LastSetAudioTrackId = trackId;
+            SetAudioTrackCallCount++;
+        }
 
         public void RaisePlaying() => Playing?.Invoke(this, EventArgs.Empty);
         public void RaiseVolumeChanged() => VolumeChanged?.Invoke(this, EventArgs.Empty);

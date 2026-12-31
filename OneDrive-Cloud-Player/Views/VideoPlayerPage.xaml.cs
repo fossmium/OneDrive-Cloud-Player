@@ -5,6 +5,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using OneDrive_Cloud_Player.Core.ViewModels;
 using OneDrive_Cloud_Player.Services;
@@ -150,6 +151,9 @@ namespace OneDrive_Cloud_Player.Views
         {
             CoreVirtualKeyStates shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
             bool shiftDown = shift.HasFlag(CoreVirtualKeyStates.Down);
+            object? focusedElement = XamlRoot is not null ? FocusManager.GetFocusedElement(XamlRoot) : null;
+            bool isVolumeSliderFocused = IsElementOrDescendantOf(focusedElement as DependencyObject, VolumeSlider)
+                || IsElementOrDescendantOf(e.OriginalSource as DependencyObject, VolumeSlider);
 
             if (!shiftDown)
             {
@@ -164,19 +168,25 @@ namespace OneDrive_Cloud_Player.Views
                         e.Handled = true;
                         break;
                     case VirtualKey.Space:
-                        if (FocusManager.GetFocusedElement(XamlRoot) is not Button)
+                        if (focusedElement is not Button)
                         {
                             ViewModel.ChangePlayingState();
                             e.Handled = true;
                         }
                         break;
                     case VirtualKey.Left:
-                        ViewModel.SeekBackward(5000);
-                        e.Handled = true;
+                        if (!isVolumeSliderFocused)
+                        {
+                            ViewModel.SeekBackward(5000);
+                            e.Handled = true;
+                        }
                         break;
                     case VirtualKey.Right:
-                        ViewModel.SeekForward(5000);
-                        e.Handled = true;
+                        if (!isVolumeSliderFocused)
+                        {
+                            ViewModel.SeekForward(5000);
+                            e.Handled = true;
+                        }
                         break;
                     case VirtualKey.J:
                         ViewModel.SeekBackward(10000);
@@ -202,6 +212,22 @@ namespace OneDrive_Cloud_Player.Views
                         break;
                 }
             }
+        }
+
+        private static bool IsElementOrDescendantOf(DependencyObject? element, DependencyObject ancestor)
+        {
+            DependencyObject? current = element;
+            while (current is not null)
+            {
+                if (ReferenceEquals(current, ancestor))
+                {
+                    return true;
+                }
+
+                current = VisualTreeHelper.GetParent(current);
+            }
+
+            return false;
         }
 
         protected override void OnNavigatedTo(NavigationEventArgs e)
