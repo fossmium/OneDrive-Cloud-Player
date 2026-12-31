@@ -8,6 +8,8 @@ namespace OneDrive_Cloud_Player.Core.Services;
 
 public class CacheHelper
 {
+    private readonly record struct DirtyFolderKey(string UserId, string DriveId, string DriveRootId, string ParentItemId);
+
     private const string CacheFileName = "graphcache.json";
 
     private readonly IGraphService _graph;
@@ -15,6 +17,8 @@ public class CacheHelper
     private readonly JsonHandler _jsonHandler;
     private readonly object _cacheLock = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly HashSet<string> _dirtyDriveListUsers = new(StringComparer.Ordinal);
+    private readonly HashSet<DirtyFolderKey> _dirtyParentFolders = new();
 
     public string? CurrentUserId { get; private set; }
     public OneDriveCache? CurrentUserCache { get; private set; }
@@ -141,9 +145,12 @@ public class CacheHelper
     public async Task WriteGraphCacheAsync()
     {
         await _writeLock.WaitAsync().ConfigureAwait(false);
+        HashSet<string>? dirtyDriveListUsers = null;
+        HashSet<DirtyFolderKey>? dirtyParentFolders = null;
+
         try
         {
-            string jsonToWrite;
+            List<OneDriveCache> localSnapshot;
             lock (_cacheLock)
             {
                 if (Cache.Count == 0)
@@ -151,19 +158,249 @@ public class CacheHelper
                     return;
                 }
 
-                jsonToWrite = JsonConvert.SerializeObject(Cache, Formatting.None);
+                dirtyDriveListUsers = new HashSet<string>(_dirtyDriveListUsers, StringComparer.Ordinal);
+                dirtyParentFolders = new HashSet<DirtyFolderKey>(_dirtyParentFolders);
+                _dirtyDriveListUsers.Clear();
+                _dirtyParentFolders.Clear();
+
+                localSnapshot = CloneCacheList(Cache);
             }
 
-            await _jsonHandler.WriteJsonAsync(jsonToWrite, CacheFileName).ConfigureAwait(false);
+            await _jsonHandler.ReadModifyWriteJsonAsync(CacheFileName, existingJson =>
+            {
+                List<OneDriveCache>? diskCaches = TryDeserializeCache(existingJson);
+                if (diskCaches is null)
+                {
+                    return JsonConvert.SerializeObject(localSnapshot, Formatting.None);
+                }
+
+                if (dirtyDriveListUsers.Count == 0 && dirtyParentFolders.Count == 0)
+                {
+                    return null;
+                }
+
+                MergeDirtyEntriesIntoDiskCache(diskCaches, localSnapshot, dirtyDriveListUsers, dirtyParentFolders);
+                return JsonConvert.SerializeObject(diskCaches, Formatting.None);
+            }).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            if (dirtyDriveListUsers is not null || dirtyParentFolders is not null)
+            {
+                lock (_cacheLock)
+                {
+                    if (dirtyDriveListUsers is not null)
+                    {
+                        _dirtyDriveListUsers.UnionWith(dirtyDriveListUsers);
+                    }
+
+                    if (dirtyParentFolders is not null)
+                    {
+                        _dirtyParentFolders.UnionWith(dirtyParentFolders);
+                    }
+                }
+            }
+
             Debug.WriteLine($"Failed to persist {CacheFileName}: {ex.Message}");
         }
         finally
         {
             _writeLock.Release();
         }
+    }
+
+    private static List<OneDriveCache>? TryDeserializeCache(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonConvert.DeserializeObject<List<OneDriveCache>>(json);
+        }
+        catch (JsonException ex)
+        {
+            Debug.WriteLine($"Failed to deserialize {CacheFileName} during merge: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static void MergeDirtyEntriesIntoDiskCache(
+        List<OneDriveCache> diskCaches,
+        List<OneDriveCache> localSnapshot,
+        HashSet<string> dirtyDriveListUsers,
+        HashSet<DirtyFolderKey> dirtyParentFolders)
+    {
+        Dictionary<string, OneDriveCache> localUsersById = new(StringComparer.Ordinal);
+        foreach (OneDriveCache user in localSnapshot)
+        {
+            localUsersById[user.UserId] = user;
+        }
+
+        Dictionary<string, OneDriveCache> diskUsersById = new(StringComparer.Ordinal);
+        foreach (OneDriveCache user in diskCaches)
+        {
+            diskUsersById[user.UserId] = user;
+        }
+
+        HashSet<string> affectedUsers = new(dirtyDriveListUsers, StringComparer.Ordinal);
+        foreach (DirtyFolderKey folderKey in dirtyParentFolders)
+        {
+            affectedUsers.Add(folderKey.UserId);
+        }
+
+        foreach (string userId in affectedUsers)
+        {
+            if (!localUsersById.TryGetValue(userId, out OneDriveCache? localUser))
+            {
+                continue;
+            }
+
+            if (!diskUsersById.TryGetValue(userId, out OneDriveCache? diskUser))
+            {
+                diskUser = new OneDriveCache(userId);
+                diskCaches.Add(diskUser);
+                diskUsersById[userId] = diskUser;
+            }
+
+            Dictionary<(string DriveId, string Id), CachedDrive> diskDrivesByKey = BuildDriveMap(diskUser.Drives);
+
+            if (dirtyDriveListUsers.Contains(userId))
+            {
+                List<CachedDrive> refreshedDrives = new();
+                foreach (CachedDrive localDrive in localUser.Drives)
+                {
+                    CachedDrive mergedDrive = CloneDriveMetadata(localDrive);
+                    if (diskDrivesByKey.TryGetValue((localDrive.DriveId, localDrive.Id), out CachedDrive? existingDiskDrive))
+                    {
+                        mergedDrive.ItemList = existingDiskDrive.ItemList;
+                    }
+                    else
+                    {
+                        mergedDrive.ItemList = CloneItems(localDrive.ItemList);
+                    }
+
+                    refreshedDrives.Add(mergedDrive);
+                }
+
+                diskUser.Drives = refreshedDrives;
+                diskDrivesByKey = BuildDriveMap(diskUser.Drives);
+            }
+
+            Dictionary<(string DriveId, string Id), CachedDrive> localDrivesByKey = BuildDriveMap(localUser.Drives);
+            foreach (DirtyFolderKey folderKey in dirtyParentFolders)
+            {
+                if (!folderKey.UserId.Equals(userId, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                (string DriveId, string Id) driveKey = (folderKey.DriveId, folderKey.DriveRootId);
+                if (!localDrivesByKey.TryGetValue(driveKey, out CachedDrive? localDrive))
+                {
+                    continue;
+                }
+
+                if (!diskDrivesByKey.TryGetValue(driveKey, out CachedDrive? diskDrive))
+                {
+                    diskDrive = CloneDriveMetadata(localDrive);
+                    diskUser.Drives.Add(diskDrive);
+                    diskDrivesByKey[driveKey] = diskDrive;
+                }
+
+                diskDrive.ItemList.RemoveAll(item => item.ParentItemId.Equals(folderKey.ParentItemId, StringComparison.Ordinal));
+                foreach (CachedDriveItem localItem in localDrive.ItemList)
+                {
+                    if (localItem.ParentItemId.Equals(folderKey.ParentItemId, StringComparison.Ordinal))
+                    {
+                        diskDrive.ItemList.Add(CloneItem(localItem));
+                    }
+                }
+            }
+        }
+    }
+
+    private static Dictionary<(string DriveId, string Id), CachedDrive> BuildDriveMap(List<CachedDrive> drives)
+    {
+        Dictionary<(string DriveId, string Id), CachedDrive> map = new();
+        foreach (CachedDrive drive in drives)
+        {
+            map[(drive.DriveId, drive.Id)] = drive;
+        }
+
+        return map;
+    }
+
+    private static List<OneDriveCache> CloneCacheList(List<OneDriveCache> source)
+    {
+        List<OneDriveCache> copy = new(source.Count);
+        foreach (OneDriveCache userCache in source)
+        {
+            OneDriveCache userCopy = new(userCache.UserId);
+            foreach (CachedDrive drive in userCache.Drives)
+            {
+                CachedDrive driveCopy = CloneDriveMetadata(drive);
+                driveCopy.ItemList = CloneItems(drive.ItemList);
+                userCopy.Drives.Add(driveCopy);
+            }
+
+            copy.Add(userCopy);
+        }
+
+        return copy;
+    }
+
+    private static CachedDrive CloneDriveMetadata(CachedDrive drive) => new()
+    {
+        DriveId = drive.DriveId,
+        Id = drive.Id,
+        DriveName = drive.DriveName,
+        OwnerName = drive.OwnerName,
+        IsSharedFolder = drive.IsSharedFolder,
+        ChildrenCount = drive.ChildrenCount
+    };
+
+    private static List<CachedDriveItem> CloneItems(List<CachedDriveItem> items)
+    {
+        List<CachedDriveItem> copy = new(items.Count);
+        foreach (CachedDriveItem item in items)
+        {
+            copy.Add(CloneItem(item));
+        }
+
+        return copy;
+    }
+
+    private static CachedDriveItem CloneItem(CachedDriveItem item) => new()
+    {
+        ItemId = item.ItemId,
+        ParentItemId = item.ParentItemId,
+        IsFolder = item.IsFolder,
+        Name = item.Name,
+        Size = item.Size,
+        ChildCount = item.ChildCount,
+        MimeType = item.MimeType
+    };
+
+    private static void MergeDriveListLocked(OneDriveCache userCache, List<CachedDrive> updatedDrives)
+    {
+        Dictionary<(string DriveId, string Id), List<CachedDriveItem>> existingItemsByDrive = new();
+        foreach (CachedDrive currentDrive in userCache.Drives)
+        {
+            existingItemsByDrive[(currentDrive.DriveId, currentDrive.Id)] = currentDrive.ItemList;
+        }
+
+        foreach (CachedDrive currentUpdatedDrive in updatedDrives)
+        {
+            if (existingItemsByDrive.TryGetValue((currentUpdatedDrive.DriveId, currentUpdatedDrive.Id), out List<CachedDriveItem>? listToRestore))
+            {
+                currentUpdatedDrive.ItemList = listToRestore;
+            }
+        }
+
+        userCache.Drives = updatedDrives;
     }
 
     public async Task<List<CachedDrive>> GetDrivesAsync()
@@ -184,12 +421,13 @@ public class CacheHelper
             {
                 if (CurrentUserCache is not null)
                 {
-                    CurrentUserCache.Drives = cachedDrives;
+                    MergeDriveListLocked(CurrentUserCache, cachedDrives);
+                    _dirtyDriveListUsers.Add(CurrentUserCache.UserId);
                 }
             }
 
             await WriteGraphCacheAsync().ConfigureAwait(false);
-            return cachedDrives;
+            return cachedDrives.ToList();
         }
 
         _ = Task.Run(async () =>
@@ -255,7 +493,6 @@ public class CacheHelper
     public async Task UpdateDriveCacheAsync()
     {
         List<CachedDrive> updatedDrives = await GetDrivesFromGraphAsync().ConfigureAwait(false);
-        Dictionary<string, List<CachedDriveItem>> drivesCombinedWithItems = new();
 
         lock (_cacheLock)
         {
@@ -264,22 +501,8 @@ public class CacheHelper
                 return;
             }
 
-            foreach (CachedDrive currentDrive in CurrentUserCache.Drives)
-            {
-                string key = currentDrive.DriveId + currentDrive.Id;
-                drivesCombinedWithItems[key] = currentDrive.ItemList;
-            }
-
-            foreach (CachedDrive currentUpdatedDrive in updatedDrives)
-            {
-                string key = currentUpdatedDrive.DriveId + currentUpdatedDrive.Id;
-                if (drivesCombinedWithItems.TryGetValue(key, out List<CachedDriveItem>? listToRestore))
-                {
-                    currentUpdatedDrive.ItemList = listToRestore;
-                }
-            }
-
-            CurrentUserCache.Drives = updatedDrives;
+            MergeDriveListLocked(CurrentUserCache, updatedDrives);
+            _dirtyDriveListUsers.Add(CurrentUserCache.UserId);
         }
     }
 
@@ -318,10 +541,11 @@ public class CacheHelper
                     CachedDrive? currentDrive = CurrentUserCache?.Drives.FirstOrDefault(
                         drive => drive.DriveId.Equals(selectedDriveId, StringComparison.Ordinal)
                                  && drive.Id.Equals(itemId, StringComparison.Ordinal));
-                    if (currentDrive is not null)
+                    if (currentDrive is not null && CurrentUserCache is not null)
                     {
                         currentDrive.ItemList.RemoveAll(item => item.ParentItemId.Equals(itemId, StringComparison.Ordinal));
                         currentDrive.ItemList.AddRange(freshItems);
+                        _dirtyParentFolders.Add(new DirtyFolderKey(CurrentUserCache.UserId, selectedDriveId, itemId, itemId));
                     }
                 }
 
@@ -387,13 +611,14 @@ public class CacheHelper
             CachedDrive? drive = CurrentUserCache?.Drives.FirstOrDefault(
                 d => d.DriveId.Equals(selectedDriveId, StringComparison.Ordinal)
                      && d.Id.Equals(itemId, StringComparison.Ordinal));
-            if (drive is null)
+            if (drive is null || CurrentUserCache is null)
             {
                 return false;
             }
 
             drive.ItemList.RemoveAll(currentItem => currentItem.ParentItemId.Equals(itemId, StringComparison.Ordinal));
             drive.ItemList.AddRange(newlyFetchedItems);
+            _dirtyParentFolders.Add(new DirtyFolderKey(CurrentUserCache.UserId, selectedDriveId, itemId, itemId));
             return true;
         }
     }
@@ -424,10 +649,11 @@ public class CacheHelper
                 CachedDrive? drive = CurrentUserCache?.Drives.FirstOrDefault(
                     d => d.DriveId.Equals(selectedDrive.DriveId, StringComparison.Ordinal)
                          && d.Id.Equals(selectedDrive.Id, StringComparison.Ordinal));
-                if (drive is not null)
+                if (drive is not null && CurrentUserCache is not null)
                 {
                     drive.ItemList.RemoveAll(item => item.ParentItemId.Equals(itemId, StringComparison.Ordinal));
                     drive.ItemList.AddRange(freshItems);
+                    _dirtyParentFolders.Add(new DirtyFolderKey(CurrentUserCache.UserId, selectedDrive.DriveId, selectedDrive.Id, itemId));
                 }
             }
 
@@ -488,13 +714,14 @@ public class CacheHelper
             CachedDrive? drive = CurrentUserCache?.Drives.FirstOrDefault(
                 d => d.DriveId.Equals(driveId, StringComparison.Ordinal)
                      && d.Id.Equals(driveItemId, StringComparison.Ordinal));
-            if (drive is null)
+            if (drive is null || CurrentUserCache is null)
             {
                 return false;
             }
 
             drive.ItemList.RemoveAll(item => item.ParentItemId.Equals(itemId, StringComparison.Ordinal));
             drive.ItemList.AddRange(itemsFromGraph);
+            _dirtyParentFolders.Add(new DirtyFolderKey(CurrentUserCache.UserId, driveId, driveItemId, itemId));
             return true;
         }
     }

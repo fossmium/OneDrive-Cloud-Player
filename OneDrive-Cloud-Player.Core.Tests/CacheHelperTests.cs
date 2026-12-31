@@ -283,8 +283,130 @@ public class CacheHelperTests : IDisposable
         Assert.Equal("vid-1", Assert.Single(items).ItemId);
     }
 
-    private CacheHelper CreateCacheHelper(FakeGraphService? graph = null)
-        => new(graph ?? new FakeGraphService(), new FakeAuthService(), new JsonHandler(_tempDir));
+    [Fact]
+    public async Task SeparateInstances_MergeChangedFoldersAndUsersWithoutOverwritingEachOther()
+    {
+        // Seed initial graphcache.json with User 1 having Drive 1 and Folder A cached.
+        CacheHelper seed = CreateCacheHelper(userId: "user-1");
+        await seed.InitializeAsync(hasAlreadyLoggedIn: false);
+        seed.CurrentUserCache!.Drives.Add(new CachedDrive
+        {
+            DriveId = "drive-1",
+            Id = "root-1",
+            DriveName = "Your Drive",
+            ItemList =
+            [
+                new CachedDriveItem { ItemId = "folder-a", ParentItemId = "root-1", Name = "Folder A", IsFolder = true },
+                new CachedDriveItem { ItemId = "folder-b", ParentItemId = "root-1", Name = "Folder B", IsFolder = true },
+                new CachedDriveItem { ItemId = "vid-a", ParentItemId = "folder-a", Name = "a.mp4", IsFolder = false }
+            ]
+        });
+        await seed.WriteGraphCacheAsync();
+
+        // Instance A (User 1) and Instance B (User 1) load the same initial snapshot.
+        FakeGraphService graphA = new()
+        {
+            RootDrive = new DriveItem
+            {
+                Id = "root-1",
+                Folder = new Folder { ChildCount = 2 },
+                ParentReference = new ItemReference { DriveId = "drive-1" }
+            },
+            ChildrenFactory = (_, itemId) =>
+            {
+                DriveItemChildrenCollectionPage page = new();
+                if (itemId == "folder-a")
+                {
+                    page.Add(new DriveItem
+                    {
+                        Id = "vid-a2",
+                        Name = "a2.mp4",
+                        Size = 100,
+                        File = new Microsoft.Graph.File { MimeType = "video/mp4" },
+                        ParentReference = new ItemReference { Id = "folder-a" }
+                    });
+                }
+
+                return Task.FromResult<IDriveItemChildrenCollectionPage?>(page);
+            }
+        };
+        FakeGraphService graphB = new()
+        {
+            ChildrenFactory = (_, itemId) =>
+            {
+                DriveItemChildrenCollectionPage page = new();
+                if (itemId == "folder-b")
+                {
+                    page.Add(new DriveItem
+                    {
+                        Id = "vid-b1",
+                        Name = "b1.mp4",
+                        Size = 200,
+                        File = new Microsoft.Graph.File { MimeType = "video/mp4" },
+                        ParentReference = new ItemReference { Id = "folder-b" }
+                    });
+                }
+
+                return Task.FromResult<IDriveItemChildrenCollectionPage?>(page);
+            }
+        };
+        FakeGraphService graphUser2 = new()
+        {
+            RootDrive = new DriveItem
+            {
+                Id = "root-2",
+                Folder = new Folder { ChildCount = 1 },
+                ParentReference = new ItemReference { DriveId = "drive-2" }
+            }
+        };
+
+        CacheHelper instanceA = CreateCacheHelper(graphA, userId: "user-1");
+        CacheHelper instanceB = CreateCacheHelper(graphB, userId: "user-1");
+        CacheHelper instanceUser2 = CreateCacheHelper(graphUser2, userId: "user-2");
+
+        await instanceA.InitializeAsync(hasAlreadyLoggedIn: false);
+        await instanceB.InitializeAsync(hasAlreadyLoggedIn: false);
+        await instanceUser2.InitializeAsync(hasAlreadyLoggedIn: false);
+
+        // Instance B caches Folder B and persists.
+        CachedDrive driveInB = Assert.Single(instanceB.CurrentUserCache!.Drives);
+        List<CachedDriveItem>? folderBItems = await instanceB.GetCachedChildrenFromItemAsync(driveInB, "folder-b");
+        Assert.NotNull(folderBItems);
+        Assert.Equal("vid-b1", Assert.Single(folderBItems).ItemId);
+
+        // Instance for User 2 fetches its drives and persists.
+        List<CachedDrive> user2Drives = await instanceUser2.GetDrivesAsync();
+        Assert.Single(user2Drives);
+
+        // Instance A (still holding its older startup snapshot) updates Folder A and refreshes User 1's drive list.
+        Assert.True(await instanceA.UpdateItemChildrenCacheAsync("drive-1", "root-1", "folder-a"));
+        await instanceA.UpdateDriveCacheAsync();
+        await instanceA.WriteGraphCacheAsync();
+
+        // Instance B closes with no pending dirty changes; its close flush must not clobber A or User 2.
+        await instanceB.WriteGraphCacheAsync();
+
+        // Verify disk contains BOTH User 1 (with both updated Folder A and Instance B's Folder B) AND User 2.
+        CacheHelper verifier = CreateCacheHelper(userId: "user-1");
+        await verifier.InitializeAsync(hasAlreadyLoggedIn: false);
+
+        Assert.Equal(2, verifier.Cache.Count);
+        OneDriveCache? savedUser1 = verifier.Cache.FirstOrDefault(u => u.UserId == "user-1");
+        OneDriveCache? savedUser2 = verifier.Cache.FirstOrDefault(u => u.UserId == "user-2");
+        Assert.NotNull(savedUser1);
+        Assert.NotNull(savedUser2);
+
+        CachedDrive savedDrive1 = Assert.Single(savedUser1.Drives);
+        Assert.Contains(savedDrive1.ItemList, i => i.ItemId == "vid-a2" && i.ParentItemId == "folder-a");
+        Assert.DoesNotContain(savedDrive1.ItemList, i => i.ItemId == "vid-a");
+        Assert.Contains(savedDrive1.ItemList, i => i.ItemId == "vid-b1" && i.ParentItemId == "folder-b");
+
+        CachedDrive savedDrive2 = Assert.Single(savedUser2.Drives);
+        Assert.Equal("drive-2", savedDrive2.DriveId);
+    }
+
+    private CacheHelper CreateCacheHelper(FakeGraphService? graph = null, string userId = "user-123")
+        => new(graph ?? new FakeGraphService(), new FakeAuthService(userId), new JsonHandler(_tempDir));
 
     public void Dispose()
     {
@@ -294,13 +416,13 @@ public class CacheHelperTests : IDisposable
         }
     }
 
-    private sealed class FakeAuthService : IGraphAuthService
+    private sealed class FakeAuthService(string userId = "user-123") : IGraphAuthService
     {
         public Task InitializeAsync() => Task.CompletedTask;
         public Task<bool> IsLoggedInAsync() => Task.FromResult(true);
         public Task<string?> GetAccessTokenAsync() => Task.FromResult<string?>("fake-token");
         public Task<string?> AcquireTokenInteractiveAsync() => Task.FromResult<string?>("fake-token");
-        public Task<string?> GetCurrentUserIdAsync() => Task.FromResult<string?>("user-123");
+        public Task<string?> GetCurrentUserIdAsync() => Task.FromResult<string?>(userId);
         public Task SignOutAsync() => Task.CompletedTask;
     }
 

@@ -19,6 +19,7 @@ public class MainPageViewModel : ObservableObject
     private readonly IUiDispatcher _dispatcher;
 
     private bool _hasLoaded;
+    private long _explorerRequestVersion;
     private List<CachedDrive>? _driveList;
     private List<CachedDriveItem>? _explorerItemsList;
     private CachedDrive? _selectedDriveFolder;
@@ -177,7 +178,10 @@ public class MainPageViewModel : ObservableObject
 
             await _dispatcher.EnqueueAsync(() =>
             {
+                Interlocked.Increment(ref _explorerRequestVersion);
                 DriveList = _cacheHelper.CurrentUserCache?.Drives.ToList();
+                ParentItem = null;
+                SelectedDriveId = null;
                 ExplorerItemsList = null;
                 _mediaSessionState.SetCurrentFolderItems(null);
             });
@@ -194,8 +198,12 @@ public class MainPageViewModel : ObservableObject
 
     private async Task LogoutAsync()
     {
+        Interlocked.Increment(ref _explorerRequestVersion);
         await _authService.SignOutAsync();
         _cacheHelper.ResetCache();
+        ParentItem = null;
+        SelectedDriveId = null;
+        ExplorerItemsList = null;
         _mediaSessionState.SetCurrentFolderItems(null);
         _hasLoaded = false;
         _navigationService.Navigate(AppPage.Login);
@@ -217,44 +225,59 @@ public class MainPageViewModel : ObservableObject
 
     public async Task LoadChildrenFromDriveAsync()
     {
+        long requestVersion = Interlocked.Increment(ref _explorerRequestVersion);
         ParentItem = null;
 
-        if (SelectedDriveFolder is null)
+        CachedDrive? requestedDrive = SelectedDriveFolder;
+        if (requestedDrive is null)
         {
+            SelectedDriveId = null;
+            ExplorerItemsList = null;
+            _mediaSessionState.SetCurrentFolderItems(null);
             return;
         }
 
-        SelectedDriveId = SelectedDriveFolder.DriveId;
-        string itemId = SelectedDriveFolder.Id;
+        SelectedDriveId = null;
+        ExplorerItemsList = null;
+        _mediaSessionState.SetCurrentFolderItems(null);
 
-        List<CachedDriveItem>? driveItems = await _cacheHelper.GetCachedChildrenFromDriveAsync(SelectedDriveId, itemId);
-        if (driveItems is null)
+        List<CachedDriveItem>? driveItems = await _cacheHelper.GetCachedChildrenFromDriveAsync(
+            requestedDrive.DriveId,
+            requestedDrive.Id);
+        if (driveItems is null || IsStaleExplorerRequest(requestVersion, requestedDrive))
         {
             return;
         }
 
         Debug.WriteLine(" + Loaded children from selected Drive.");
+        SelectedDriveId = requestedDrive.DriveId;
+        ParentItem = null;
         ExplorerItemsList = driveItems;
         _mediaSessionState.SetCurrentFolderItems(driveItems);
     }
 
     public async Task GetChildrenFromItemAsync()
     {
-        if (SelectedExplorerItem is null || SelectedDriveFolder is null)
+        CachedDriveItem? selectedItem = SelectedExplorerItem;
+        CachedDrive? requestedDrive = SelectedDriveFolder;
+        if (selectedItem is null || requestedDrive is null)
         {
             return;
         }
 
-        if (SelectedExplorerItem.IsFolder)
+        if (selectedItem.IsFolder)
         {
-            CachedDriveItem folderItem = SelectedExplorerItem;
-            List<CachedDriveItem>? driveItems = await _cacheHelper.GetCachedChildrenFromItemAsync(SelectedDriveFolder, folderItem.ItemId);
-            if (driveItems is null)
+            long requestVersion = Interlocked.Increment(ref _explorerRequestVersion);
+            List<CachedDriveItem>? driveItems = await _cacheHelper.GetCachedChildrenFromItemAsync(
+                requestedDrive,
+                selectedItem.ItemId);
+            if (driveItems is null || IsStaleExplorerRequest(requestVersion, requestedDrive))
             {
                 return;
             }
 
-            ParentItem = folderItem;
+            SelectedDriveId = requestedDrive.DriveId;
+            ParentItem = selectedItem;
             Debug.WriteLine(" + Loaded folder.");
 
             ExplorerItemsList = driveItems;
@@ -262,9 +285,19 @@ public class MainPageViewModel : ObservableObject
         }
         else
         {
-            OpenItemWithVideoPlayer(SelectedExplorerItem);
+            OpenItemWithVideoPlayer(selectedItem);
         }
     }
+
+    private bool IsStaleExplorerRequest(long requestVersion, CachedDrive requestedDrive)
+        => Volatile.Read(ref _explorerRequestVersion) != requestVersion
+           || !IsSameDrive(SelectedDriveFolder, requestedDrive);
+
+    private static bool IsSameDrive(CachedDrive? left, CachedDrive? right)
+        => left is not null
+           && right is not null
+           && string.Equals(left.DriveId, right.DriveId, StringComparison.Ordinal)
+           && string.Equals(left.Id, right.Id, StringComparison.Ordinal);
 
     private void OpenItemWithVideoPlayer(CachedDriveItem selectedExplorerItem)
     {
@@ -284,9 +317,11 @@ public class MainPageViewModel : ObservableObject
             return;
         }
 
+        Interlocked.Increment(ref _explorerRequestVersion);
         string id = ParentItem.ParentItemId;
         List<CachedDriveItem>? parentItemList = _cacheHelper.GetDriveOrItemsWithParentId(SelectedDriveFolder, id);
 
+        SelectedDriveId = SelectedDriveFolder.DriveId;
         ExplorerItemsList = parentItemList;
         _mediaSessionState.SetCurrentFolderItems(parentItemList);
 

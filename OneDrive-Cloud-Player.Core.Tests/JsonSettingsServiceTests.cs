@@ -153,6 +153,40 @@ public class JsonSettingsServiceTests : IDisposable
         Assert.InRange(reader.MediaVolume, 1, 40);
     }
 
+    [Fact]
+    public void FailedPersist_RestoresPendingFieldsForLaterFlush_WithoutOverwritingNewerEdits()
+    {
+        using JsonSettingsService service = new(
+            baseDirectory: _tempDir,
+            legacySettingsProvider: null,
+            saveDebounceDelay: TimeSpan.FromHours(1),
+            maxLockAttempts: 2);
+
+        string lockFilePath = Path.Combine(_tempDir, "settings.json.lock");
+        using (FileStream externalLock = new(lockFilePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            service.MediaVolume = 42;
+            service.ShowDefaultSubtitles = false;
+
+            // Transient failure while external lock is held.
+            service.Flush();
+            Assert.Equal(0, service.PersistCount);
+
+            // Newer volume edit arrives after the failure; subtitle preference remains untouched.
+            service.MediaVolume = 77;
+            service.Flush();
+            Assert.Equal(0, service.PersistCount);
+        }
+
+        // Storage recovers; subsequent flush must persist the newer volume (77) and the restored subtitle change (false).
+        service.Flush();
+        Assert.Equal(1, service.PersistCount);
+
+        using JsonSettingsService reader = new(_tempDir);
+        Assert.Equal(77, reader.MediaVolume);
+        Assert.False(reader.ShowDefaultSubtitles);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir))

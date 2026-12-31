@@ -14,6 +14,7 @@ public class JsonSettingsService : ISettingsService, IDisposable
     private readonly string _settingsFilePath;
     private readonly string _lockFilePath;
     private readonly TimeSpan _saveDebounceDelay;
+    private readonly int _maxLockAttempts;
     private readonly object _stateLock = new();
     private readonly object _persistLock = new();
     private readonly Timer _saveTimer;
@@ -30,12 +31,22 @@ public class JsonSettingsService : ISettingsService, IDisposable
         string? baseDirectory = null,
         Func<InitialSettings?>? legacySettingsProvider = null,
         TimeSpan? saveDebounceDelay = null)
+        : this(baseDirectory, legacySettingsProvider, saveDebounceDelay, maxLockAttempts: 50)
+    {
+    }
+
+    internal JsonSettingsService(
+        string? baseDirectory,
+        Func<InitialSettings?>? legacySettingsProvider,
+        TimeSpan? saveDebounceDelay,
+        int maxLockAttempts)
     {
         string directory = baseDirectory ?? AppStoragePaths.GetAppDataDirectory();
         Directory.CreateDirectory(directory);
         _settingsFilePath = Path.Combine(directory, SettingsFileName);
         _lockFilePath = Path.Combine(directory, LockFileName);
         _saveDebounceDelay = saveDebounceDelay ?? TimeSpan.FromMilliseconds(250);
+        _maxLockAttempts = Math.Max(1, maxLockAttempts);
         _saveTimer = new Timer(_ => PersistPendingChanges(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _data = Load(legacySettingsProvider);
     }
@@ -195,8 +206,26 @@ public class JsonSettingsService : ISettingsService, IDisposable
 
                 if (!TryMergeAndWrite(pendingVolume, pendingSubtitles))
                 {
+                    RestoreFailedPendingFields(pendingVolume, pendingSubtitles);
                     return;
                 }
+            }
+        }
+    }
+
+    private void RestoreFailedPendingFields(int? failedVolume, bool? failedSubtitles)
+    {
+        lock (_stateLock)
+        {
+            // Restore only fields that were not superseded by a newer edit while the write ran.
+            if (failedVolume.HasValue && !_pendingMediaVolume.HasValue)
+            {
+                _pendingMediaVolume = failedVolume;
+            }
+
+            if (failedSubtitles.HasValue && !_pendingShowDefaultSubtitles.HasValue)
+            {
+                _pendingShowDefaultSubtitles = failedSubtitles;
             }
         }
     }
@@ -284,7 +313,6 @@ public class JsonSettingsService : ISettingsService, IDisposable
 
     private FileStream AcquireCrossProcessLock()
     {
-        const int maxAttempts = 50;
         for (int attempt = 1; ; attempt++)
         {
             try
@@ -295,7 +323,7 @@ public class JsonSettingsService : ISettingsService, IDisposable
                     FileAccess.ReadWrite,
                     FileShare.None);
             }
-            catch (Exception ex) when (attempt < maxAttempts && (ex is IOException or UnauthorizedAccessException))
+            catch (Exception ex) when (attempt < _maxLockAttempts && (ex is IOException or UnauthorizedAccessException))
             {
                 Thread.Sleep(Math.Min(50, 5 * attempt));
             }
