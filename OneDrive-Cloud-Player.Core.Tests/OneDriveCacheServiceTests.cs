@@ -623,34 +623,45 @@ public class OneDriveCacheServiceTests : IDisposable
         string userId = "user-123",
         TimeSpan? staleAfter = null,
         TimeProvider? timeProvider = null)
-        => new(
+    {
+        return new OneDriveCacheService(
             graph ?? new FakeGraphService(),
             new FakeAuthService(userId),
             new JsonUserCacheStore(_tempDir),
             new OneDriveCacheOptions { StaleAfter = staleAfter ?? TimeSpan.FromMinutes(5) },
             timeProvider);
+    }
 
-    private static DriveItem CreateRootDrive(string driveId, string rootId) => new()
+    private static DriveItem CreateRootDrive(string driveId, string rootId)
     {
-        Id = rootId,
-        Folder = new Folder { ChildCount = 2 },
-        ParentReference = new ItemReference { DriveId = driveId }
-    };
+        return new DriveItem
+        {
+            Id = rootId,
+            Folder = new Folder { ChildCount = 2 },
+            ParentReference = new ItemReference { DriveId = driveId }
+        };
+    }
 
-    private static DriveItem CreateFolder(string itemId, string name) => new()
+    private static DriveItem CreateFolder(string itemId, string name)
     {
-        Id = itemId,
-        Name = name,
-        Folder = new Folder { ChildCount = 1 }
-    };
+        return new DriveItem
+        {
+            Id = itemId,
+            Name = name,
+            Folder = new Folder { ChildCount = 1 }
+        };
+    }
 
-    private static DriveItem CreateVideo(string itemId, string name) => new()
+    private static DriveItem CreateVideo(string itemId, string name)
     {
-        Id = itemId,
-        Name = name,
-        Size = 1024,
-        File = new FileObject { MimeType = "video/mp4" }
-    };
+        return new DriveItem
+        {
+            Id = itemId,
+            Name = name,
+            Size = 1024,
+            File = new FileObject { MimeType = "video/mp4" }
+        };
+    }
 
     public void Dispose()
     {
@@ -663,21 +674,56 @@ public class OneDriveCacheServiceTests : IDisposable
     private sealed class FakeTimeProvider(DateTimeOffset startUtc) : TimeProvider
     {
         private DateTimeOffset _utcNow = startUtc;
-        public override DateTimeOffset GetUtcNow() => _utcNow;
-        public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            return _utcNow;
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            _utcNow = _utcNow.Add(delta);
+        }
     }
 
     private sealed class FakeAuthService(string userId = "user-123") : IGraphAuthService
     {
         public long CurrentSessionId => 1;
-        public Task InitializeAsync() => Task.CompletedTask;
-        public Task<bool> IsLoggedInAsync() => Task.FromResult(true);
-        public Task<string?> GetAccessTokenAsync() => Task.FromResult<string?>("fake-token");
+
+        public Task InitializeAsync()
+        {
+            return Task.CompletedTask;
+        }
+
+        public Task<bool> IsLoggedInAsync()
+        {
+            return Task.FromResult(true);
+        }
+
+        public Task<string?> GetAccessTokenAsync()
+        {
+            return Task.FromResult<string?>("fake-token");
+        }
+
         public Task<AuthTokenResult?> GetAccessTokenWithSessionAsync()
-            => Task.FromResult<AuthTokenResult?>(new AuthTokenResult("fake-token", userId, CurrentSessionId));
-        public Task<string?> AcquireTokenInteractiveAsync() => Task.FromResult<string?>("fake-token");
-        public Task<string?> GetCurrentUserIdAsync() => Task.FromResult<string?>(userId);
-        public Task SignOutAsync() => Task.CompletedTask;
+        {
+            return Task.FromResult<AuthTokenResult?>(new AuthTokenResult("fake-token", userId, CurrentSessionId));
+        }
+
+        public Task<string?> AcquireTokenInteractiveAsync()
+        {
+            return Task.FromResult<string?>("fake-token");
+        }
+
+        public Task<string?> GetCurrentUserIdAsync()
+        {
+            return Task.FromResult<string?>(userId);
+        }
+
+        public Task SignOutAsync()
+        {
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class GatedCacheStore(
@@ -685,7 +731,9 @@ public class OneDriveCacheServiceTests : IDisposable
         Func<Task> onWriteStarting) : IUserCacheStore
     {
         public Task<UserDriveCache?> LoadAsync(string userId, CancellationToken cancellationToken = default)
-            => inner.LoadAsync(userId, cancellationToken);
+        {
+            return inner.LoadAsync(userId, cancellationToken);
+        }
 
         public async Task ReadModifyWriteAsync(
             string userId,
@@ -697,7 +745,9 @@ public class OneDriveCacheServiceTests : IDisposable
         }
 
         public Task DeleteAsync(string userId, CancellationToken cancellationToken = default)
-            => inner.DeleteAsync(userId, cancellationToken);
+        {
+            return inner.DeleteAsync(userId, cancellationToken);
+        }
     }
 
     private sealed class FakeGraphService : IGraphService
@@ -710,37 +760,49 @@ public class OneDriveCacheServiceTests : IDisposable
         public Func<string, string, CancellationToken, Task<IReadOnlyList<DriveItem>?>>? ChildrenFactory { get; set; }
 
         public Task<Drive?> GetDriveInformationAsync(string driveId, CancellationToken cancellationToken = default)
-            => throw new NotImplementedException();
+        {
+            throw new NotImplementedException();
+        }
 
         public Task<User?> GetOneDriveUserInformationAsync(CancellationToken cancellationToken = default)
-            => throw new NotImplementedException();
+        {
+            throw new NotImplementedException();
+        }
 
         public Task<IReadOnlyList<DriveItem>?> GetChildrenOfItemAsync(
             string driveId,
             string itemId,
             CancellationToken cancellationToken = default)
-            => ChildrenFactory is not null
-                ? ChildrenFactory(driveId, itemId, cancellationToken)
-                : Task.FromResult<IReadOnlyList<DriveItem>?>(null);
+        {
+            if (ChildrenFactory is not null)
+                return ChildrenFactory(driveId, itemId, cancellationToken);
+
+            return Task.FromResult<IReadOnlyList<DriveItem>?>(null);
+        }
 
         public Task<DriveItem?> GetUserRootDriveAsync(CancellationToken cancellationToken = default)
         {
             OnRootDriveRequested?.Invoke();
             if (RootDriveAsyncFactory is not null)
-            {
                 return RootDriveAsyncFactory(cancellationToken);
-            }
 
-            return Task.FromResult(RootDriveFactory is not null ? RootDriveFactory() : RootDrive);
+            DriveItem? drive = RootDriveFactory is not null ? RootDriveFactory() : RootDrive;
+            return Task.FromResult(drive);
         }
 
         public Task<IReadOnlyList<DriveItem>> GetSharedDrivesAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(SharedDrives);
+        {
+            return Task.FromResult(SharedDrives);
+        }
 
         public Task<Stream?> GetOneDriveOwnerPhotoAsync(CancellationToken cancellationToken = default)
-            => throw new NotImplementedException();
+        {
+            throw new NotImplementedException();
+        }
 
         public Task<DriveItem?> GetItemInformationAsync(string driveId, string itemId, CancellationToken cancellationToken = default)
-            => throw new NotImplementedException();
+        {
+            throw new NotImplementedException();
+        }
     }
 }

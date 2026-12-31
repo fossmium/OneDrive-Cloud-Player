@@ -66,14 +66,10 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         lock (_stateLock)
         {
             if (_disposed)
-            {
                 return;
-            }
 
-            if (_currentCache is not null && string.Equals(_currentCache.UserId, userId, StringComparison.Ordinal))
-            {
+            if (IsActiveUserCacheLocked(userId))
                 return;
-            }
 
             sessionBeforeLoad = _sessionVersion;
         }
@@ -90,22 +86,16 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
 
         string? confirmedUserId = await _auth.GetCurrentUserIdAsync().ConfigureAwait(false);
         if (!string.Equals(confirmedUserId, userId, StringComparison.Ordinal))
-        {
             return;
-        }
 
         CancellationTokenSource? oldCts = null;
         lock (_stateLock)
         {
             if (_disposed)
-            {
                 return;
-            }
 
-            if (_currentCache is not null && string.Equals(_currentCache.UserId, userId, StringComparison.Ordinal))
-            {
+            if (IsActiveUserCacheLocked(userId))
                 return;
-            }
 
             // If ClearCurrentUserCacheAsync or ResetSession ran while LoadAsync was in flight,
             // do not install the stale snapshot read before that state change.
@@ -126,14 +116,12 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         (UserDriveCache? cache, long sessionVersion, CancellationToken sessionToken) =
             await EnsureActiveCacheAsync(cancellationToken).ConfigureAwait(false);
         if (cache is null)
-        {
             return Array.Empty<CachedDrive>();
-        }
 
         List<CachedDrive>? cachedDrives = null;
         lock (_stateLock)
         {
-            if (!_disposed && _sessionVersion == sessionVersion && ReferenceEquals(_currentCache, cache) && cache.Drives.Count > 0)
+            if (IsSessionActiveLocked(cache, sessionVersion) && cache.Drives.Count > 0)
             {
                 cachedDrives = cache.Drives.Select(d => d.Drive.Clone()).ToList();
 
@@ -145,9 +133,7 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         }
 
         if (cachedDrives is not null)
-        {
             return cachedDrives;
-        }
 
         return await RefreshDrivesCoreAsync(cache, sessionVersion, sessionToken, notifyOnChange: false, cancellationToken)
             .ConfigureAwait(false);
@@ -158,9 +144,7 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         (UserDriveCache? cache, long sessionVersion, CancellationToken sessionToken) =
             await EnsureActiveCacheAsync(cancellationToken).ConfigureAwait(false);
         if (cache is null)
-        {
             return Array.Empty<CachedDrive>();
-        }
 
         return await RefreshDrivesCoreAsync(cache, sessionVersion, sessionToken, notifyOnChange: false, cancellationToken)
             .ConfigureAwait(false);
@@ -171,12 +155,12 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         string folderItemId,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(drive);
+
         (UserDriveCache? cache, long sessionVersion, CancellationToken sessionToken) =
             await EnsureActiveCacheAsync(cancellationToken).ConfigureAwait(false);
         if (cache is null)
-        {
             return null;
-        }
 
         DriveKey driveKey = DriveKey.FromDrive(drive);
         List<CachedDriveItem>? cachedItems = null;
@@ -184,7 +168,7 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
 
         lock (_stateLock)
         {
-            if (!_disposed && _sessionVersion == sessionVersion && ReferenceEquals(_currentCache, cache))
+            if (IsSessionActiveLocked(cache, sessionVersion))
             {
                 CachedDriveData? driveData = FindDriveLocked(cache, driveKey);
                 if (driveData is not null)
@@ -203,14 +187,10 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         }
 
         if (!driveExists)
-        {
             return null;
-        }
 
         if (cachedItems is not null)
-        {
             return cachedItems;
-        }
 
         return await RefreshFolderCoreAsync(
                 cache,
@@ -228,23 +208,21 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         string folderItemId,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(drive);
+
         (UserDriveCache? cache, long sessionVersion, CancellationToken sessionToken) =
             await EnsureActiveCacheAsync(cancellationToken).ConfigureAwait(false);
         if (cache is null)
-        {
             return null;
-        }
 
         DriveKey driveKey = DriveKey.FromDrive(drive);
         lock (_stateLock)
         {
-            if (_disposed
-                || _sessionVersion != sessionVersion
-                || !ReferenceEquals(_currentCache, cache)
-                || FindDriveLocked(cache, driveKey) is null)
-            {
+            if (!IsSessionActiveLocked(cache, sessionVersion))
                 return null;
-            }
+
+            if (FindDriveLocked(cache, driveKey) is null)
+                return null;
         }
 
         return await RefreshFolderCoreAsync(
@@ -317,7 +295,9 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
     }
 
     public Task FlushAsync(CancellationToken cancellationToken = default)
-        => FlushCoreAsync(expectedSessionVersion: null, cancellationToken);
+    {
+        return FlushCoreAsync(expectedSessionVersion: null, cancellationToken);
+    }
 
     public void ResetSession()
     {
@@ -473,10 +453,8 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
 
         lock (_stateLock)
         {
-            if (_disposed || _sessionVersion != sessionVersion || !ReferenceEquals(_currentCache, targetCache))
-            {
+            if (!IsSessionActiveLocked(targetCache, sessionVersion))
                 return Array.Empty<CachedDrive>();
-            }
 
             if (_inFlightDriveRefresh is null)
             {
@@ -569,10 +547,8 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
 
         lock (_stateLock)
         {
-            if (_disposed || _sessionVersion != sessionVersion || !ReferenceEquals(_currentCache, targetCache))
-            {
+            if (!IsSessionActiveLocked(targetCache, sessionVersion))
                 return Array.Empty<CachedDrive>();
-            }
 
             List<CachedDrive> previousDrives = targetCache.Drives.Select(d => d.Drive).ToList();
             changed = !DrivesEqual(previousDrives, fetchedDrives);
@@ -583,7 +559,7 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         }
 
         await FlushCoreAsync(sessionVersion, sessionToken).ConfigureAwait(false);
-        if (notifyOnChange && changed && IsCurrentSession(sessionVersion))
+        if (ShouldNotifyChange(notifyOnChange, changed, sessionVersion))
         {
             DrivesRefreshed?.Invoke(this, new DrivesRefreshedEventArgs(targetCache.UserId, snapshot));
         }
@@ -606,10 +582,8 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
 
         lock (_stateLock)
         {
-            if (_disposed || _sessionVersion != sessionVersion || !ReferenceEquals(_currentCache, targetCache))
-            {
+            if (!IsSessionActiveLocked(targetCache, sessionVersion))
                 return null;
-            }
 
             if (!_inFlightFolderFetches.TryGetValue(key, out Task<IReadOnlyList<CachedDriveItem>?>? existing))
             {
@@ -686,9 +660,13 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
     {
         lock (_stateLock)
         {
-            if (_sessionVersion == sessionVersion
-                && _inFlightFolderFetches.TryGetValue(key, out Task<IReadOnlyList<CachedDriveItem>?>? current)
-                && ReferenceEquals(current, task))
+            if (_sessionVersion != sessionVersion)
+                return;
+
+            if (!_inFlightFolderFetches.TryGetValue(key, out Task<IReadOnlyList<CachedDriveItem>?>? current))
+                return;
+
+            if (ReferenceEquals(current, task))
             {
                 _inFlightFolderFetches.Remove(key);
             }
@@ -704,18 +682,14 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         bool notifyOnChange)
     {
         if (sessionToken.IsCancellationRequested)
-        {
             return null;
-        }
 
         FolderCacheKey key = new(driveKey, folderItemId);
         IReadOnlyList<DriveItem>? graphItems = await _graph
             .GetChildrenOfItemAsync(driveKey.DriveId, folderItemId, sessionToken)
             .ConfigureAwait(false);
         if (graphItems is null)
-        {
             return null;
-        }
 
         List<CachedDriveItem> mappedItems = new();
         foreach (DriveItem graphItem in graphItems)
@@ -733,16 +707,12 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
 
         lock (_stateLock)
         {
-            if (_disposed || _sessionVersion != sessionVersion || !ReferenceEquals(_currentCache, targetCache))
-            {
+            if (!IsSessionActiveLocked(targetCache, sessionVersion))
                 return null;
-            }
 
             CachedDriveData? driveData = FindDriveLocked(targetCache, driveKey);
             if (driveData is null)
-            {
                 return null;
-            }
 
             driveData.Folders.TryGetValue(folderItemId, out CachedFolder? previousFolder);
             changed = previousFolder is null || !ItemsEqual(previousFolder.Items, mappedItems);
@@ -763,7 +733,7 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
 
         await FlushCoreAsync(sessionVersion, sessionToken).ConfigureAwait(false);
 
-        if (notifyOnChange && changed && IsCurrentSession(sessionVersion))
+        if (ShouldNotifyChange(notifyOnChange, changed, sessionVersion))
         {
             FolderRefreshed?.Invoke(
                 this,
@@ -776,14 +746,10 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
     private async Task<List<CachedDrive>> FetchDrivesFromGraphAsync(CancellationToken cancellationToken)
     {
         DriveItem? rootDrive = await _graph.GetUserRootDriveAsync(cancellationToken).ConfigureAwait(false);
-        if (rootDrive is null
-            || string.IsNullOrEmpty(rootDrive.Id)
-            || string.IsNullOrEmpty(rootDrive.ParentReference?.DriveId))
-        {
+        if (!IsValidRootDrive(rootDrive))
             throw new InvalidOperationException("Failed to retrieve the user's OneDrive root drive.");
-        }
 
-        List<DriveItem> graphDrives = [rootDrive];
+        List<DriveItem> graphDrives = [rootDrive!];
 
         IReadOnlyList<DriveItem> sharedDrives = await _graph.GetSharedDrivesAsync(cancellationToken).ConfigureAwait(false);
         foreach (DriveItem shared in sharedDrives)
@@ -795,6 +761,17 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         }
 
         return graphDrives.Select(GraphItemMapper.MapDrive).ToList();
+    }
+
+    private static bool IsValidRootDrive(DriveItem? rootDrive)
+    {
+        if (rootDrive is null)
+            return false;
+
+        if (string.IsNullOrEmpty(rootDrive.Id))
+            return false;
+
+        return !string.IsNullOrEmpty(rootDrive.ParentReference?.DriveId);
     }
 
     private async Task FlushCoreAsync(long? expectedSessionVersion, CancellationToken cancellationToken)
@@ -814,19 +791,13 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
             lock (_stateLock)
             {
                 if (_currentCache is null)
-                {
                     return;
-                }
 
                 if (expectedSessionVersion.HasValue && _sessionVersion != expectedSessionVersion.Value)
-                {
                     return;
-                }
 
-                if (!_drivesDirty && _dirtyFolders.Count == 0 && _removedFolders.Count == 0)
-                {
+                if (!HasPendingChangesLocked())
                     return;
-                }
 
                 capturedSessionVersion = _sessionVersion;
                 userId = _currentCache.UserId;
@@ -954,11 +925,11 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
 
         foreach (FolderCacheKey dirtyKey in dirtyFolders)
         {
-            if (!localDrivesByKey.TryGetValue(dirtyKey.Drive, out CachedDriveData? localDrive)
-                || !localDrive.Folders.TryGetValue(dirtyKey.FolderId, out CachedFolder? localFolder))
-            {
+            if (!localDrivesByKey.TryGetValue(dirtyKey.Drive, out CachedDriveData? localDrive))
                 continue;
-            }
+
+            if (!localDrive.Folders.TryGetValue(dirtyKey.FolderId, out CachedFolder? localFolder))
+                continue;
 
             if (!diskDrivesByKey.TryGetValue(dirtyKey.Drive, out CachedDriveData? diskDrive))
             {
@@ -967,8 +938,8 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
                 diskDrivesByKey[dirtyKey.Drive] = diskDrive;
             }
 
-            if (!diskDrive.Folders.TryGetValue(dirtyKey.FolderId, out CachedFolder? existingDiskFolder)
-                || localFolder.CachedAtUtc >= existingDiskFolder.CachedAtUtc)
+            bool hasExistingDiskFolder = diskDrive.Folders.TryGetValue(dirtyKey.FolderId, out CachedFolder? existingDiskFolder);
+            if (!hasExistingDiskFolder || localFolder.CachedAtUtc >= existingDiskFolder!.CachedAtUtc)
             {
                 diskDrive.Folders[dirtyKey.FolderId] = localFolder.Clone();
             }
@@ -984,48 +955,41 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         List<CachedDriveItem> updatedItems)
     {
         if (previousFolder is null)
-        {
             return;
-        }
 
         HashSet<string> currentChildFolderIds = new(StringComparer.Ordinal);
         foreach (CachedDriveItem item in updatedItems)
         {
-            if (item.IsFolder && !string.IsNullOrEmpty(item.ItemId))
-            {
-                currentChildFolderIds.Add(item.ItemId);
-            }
+            if (!item.IsFolder || string.IsNullOrEmpty(item.ItemId))
+                continue;
+
+            currentChildFolderIds.Add(item.ItemId);
         }
 
         Queue<string> candidates = new();
         foreach (CachedDriveItem oldItem in previousFolder.Items)
         {
-            if (oldItem.IsFolder
-                && !string.IsNullOrEmpty(oldItem.ItemId)
-                && !currentChildFolderIds.Contains(oldItem.ItemId))
-            {
-                candidates.Enqueue(oldItem.ItemId);
-            }
+            if (!oldItem.IsFolder || string.IsNullOrEmpty(oldItem.ItemId))
+                continue;
+
+            if (currentChildFolderIds.Contains(oldItem.ItemId))
+                continue;
+
+            candidates.Enqueue(oldItem.ItemId);
         }
 
         while (candidates.Count > 0)
         {
             string candidateId = candidates.Dequeue();
             if (string.Equals(candidateId, driveKey.RootItemId, StringComparison.Ordinal))
-            {
                 continue;
-            }
 
             if (!driveData.Folders.TryGetValue(candidateId, out CachedFolder? candidateFolder))
-            {
                 continue;
-            }
 
             // Keep the subfolder if another cached folder in the same drive now references it (e.g., moved folder).
             if (IsReferencedByAnotherCachedFolder(driveData, candidateId))
-            {
                 continue;
-            }
 
             driveData.Folders.Remove(candidateId);
             FolderCacheKey removedKey = new(driveKey, candidateId);
@@ -1034,10 +998,10 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
 
             foreach (CachedDriveItem child in candidateFolder.Items)
             {
-                if (child.IsFolder && !string.IsNullOrEmpty(child.ItemId))
-                {
-                    candidates.Enqueue(child.ItemId);
-                }
+                if (!child.IsFolder || string.IsNullOrEmpty(child.ItemId))
+                    continue;
+
+                candidates.Enqueue(child.ItemId);
             }
         }
     }
@@ -1151,11 +1115,52 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         return true;
     }
 
+    private bool IsActiveUserCacheLocked(string userId)
+    {
+        if (_currentCache is null)
+            return false;
+
+        return string.Equals(_currentCache.UserId, userId, StringComparison.Ordinal);
+    }
+
+    private bool IsSessionActiveLocked(UserDriveCache targetCache, long sessionVersion)
+    {
+        if (_disposed)
+            return false;
+
+        if (_sessionVersion != sessionVersion)
+            return false;
+
+        return ReferenceEquals(_currentCache, targetCache);
+    }
+
+    private bool HasPendingChangesLocked()
+    {
+        if (_drivesDirty)
+            return true;
+
+        if (_dirtyFolders.Count > 0)
+            return true;
+
+        return _removedFolders.Count > 0;
+    }
+
+    private bool ShouldNotifyChange(bool notifyOnChange, bool changed, long sessionVersion)
+    {
+        if (!notifyOnChange || !changed)
+            return false;
+
+        return IsCurrentSession(sessionVersion);
+    }
+
     private bool IsCurrentSession(long sessionVersion)
     {
         lock (_stateLock)
         {
-            return !_disposed && _sessionVersion == sessionVersion;
+            if (_disposed)
+                return false;
+
+            return _sessionVersion == sessionVersion;
         }
     }
 

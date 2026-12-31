@@ -41,11 +41,14 @@ public sealed class UserDriveCache
         set => _drives = value ?? new List<CachedDriveData>();
     }
 
-    internal UserDriveCache Clone() => new()
+    internal UserDriveCache Clone()
     {
-        SchemaVersion = SchemaVersion,
-        UserId = UserId,
-        DrivesCachedAtUtc = DrivesCachedAtUtc,
-        Drives = Drives.Select(drive => drive.Clone()).ToList()
-    };
+        return new UserDriveCache
+        {
+            SchemaVersion = SchemaVersion,
+            UserId = UserId,
+            DrivesCachedAtUtc = DrivesCachedAtUtc,
+            Drives = Drives.Select(drive => drive.Clone()).ToList()
+        };
+    }
 }

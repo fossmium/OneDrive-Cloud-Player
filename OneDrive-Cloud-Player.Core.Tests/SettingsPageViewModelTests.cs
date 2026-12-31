@@ -74,13 +74,24 @@ public class SettingsPageViewModelTests
     private sealed class FakeNavigationService : INavigationService
     {
         public bool CanGoBack => false;
-        public bool GoBack() => false;
-        public bool Navigate(AppPage page, object? parameter = null) => true;
+
+        public bool GoBack()
+        {
+            return false;
+        }
+
+        public bool Navigate(AppPage page, object? parameter = null)
+        {
+            return true;
+        }
     }
 
     private sealed class FakeDialogService : IDialogService
     {
-        public Task ShowInfoAsync(string title, string content, string closeButtonText = "Ok") => Task.CompletedTask;
+        public Task ShowInfoAsync(string title, string content, string closeButtonText = "Ok")
+        {
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class FakeCacheService : IOneDriveCacheService
@@ -92,15 +103,30 @@ public class SettingsPageViewModelTests
         public event EventHandler<FolderRefreshedEventArgs>? FolderRefreshed { add { } remove { } }
         public event EventHandler? CacheCleared { add { } remove { } }
 
-        public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task InitializeAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.CompletedTask;
+        }
+
         public Task<IReadOnlyList<CachedDrive>> GetDrivesAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<CachedDrive>>(Array.Empty<CachedDrive>());
+        {
+            return Task.FromResult<IReadOnlyList<CachedDrive>>(Array.Empty<CachedDrive>());
+        }
+
         public Task<IReadOnlyList<CachedDrive>> RefreshDrivesAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<CachedDrive>>(Array.Empty<CachedDrive>());
+        {
+            return Task.FromResult<IReadOnlyList<CachedDrive>>(Array.Empty<CachedDrive>());
+        }
+
         public Task<IReadOnlyList<CachedDriveItem>?> GetFolderItemsAsync(CachedDrive drive, string folderItemId, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<CachedDriveItem>?>(null);
+        {
+            return Task.FromResult<IReadOnlyList<CachedDriveItem>?>(null);
+        }
+
         public Task<IReadOnlyList<CachedDriveItem>?> RefreshFolderItemsAsync(CachedDrive drive, string folderItemId, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<CachedDriveItem>?>(null);
+        {
+            return Task.FromResult<IReadOnlyList<CachedDriveItem>?>(null);
+        }
 
         public async Task ClearCurrentUserCacheAsync(CancellationToken cancellationToken = default)
         {
@@ -111,7 +137,11 @@ public class SettingsPageViewModelTests
             }
         }
 
-        public Task FlushAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task FlushAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.CompletedTask;
+        }
+
         public void ResetSession() { }
         public void Dispose() { }
     }

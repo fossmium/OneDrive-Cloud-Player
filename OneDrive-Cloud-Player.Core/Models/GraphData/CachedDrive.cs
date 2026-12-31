@@ -41,22 +41,39 @@ public class CachedDrive
     [JsonPropertyName("childrenCount")]
     public int? ChildrenCount { get; set; }
 
-    internal CachedDrive Clone() => new()
+    internal CachedDrive Clone()
     {
-        DriveId = DriveId,
-        Id = Id,
-        DriveName = DriveName,
-        OwnerName = OwnerName,
-        IsSharedFolder = IsSharedFolder,
-        ChildrenCount = ChildrenCount
-    };
+        return new CachedDrive
+        {
+            DriveId = DriveId,
+            Id = Id,
+            DriveName = DriveName,
+            OwnerName = OwnerName,
+            IsSharedFolder = IsSharedFolder,
+            ChildrenCount = ChildrenCount
+        };
+    }
 
     internal bool MetadataEquals(CachedDrive? other)
-        => other is not null
-           && string.Equals(DriveId, other.DriveId, StringComparison.Ordinal)
-           && string.Equals(Id, other.Id, StringComparison.Ordinal)
-           && string.Equals(DriveName, other.DriveName, StringComparison.Ordinal)
-           && string.Equals(OwnerName, other.OwnerName, StringComparison.Ordinal)
-           && IsSharedFolder == other.IsSharedFolder
-           && ChildrenCount == other.ChildrenCount;
+    {
+        if (other is null)
+            return false;
+
+        if (!string.Equals(DriveId, other.DriveId, StringComparison.Ordinal))
+            return false;
+
+        if (!string.Equals(Id, other.Id, StringComparison.Ordinal))
+            return false;
+
+        if (!string.Equals(DriveName, other.DriveName, StringComparison.Ordinal))
+            return false;
+
+        if (!string.Equals(OwnerName, other.OwnerName, StringComparison.Ordinal))
+            return false;
+
+        if (IsSharedFolder != other.IsSharedFolder)
+            return false;
+
+        return ChildrenCount == other.ChildrenCount;
+    }
 }

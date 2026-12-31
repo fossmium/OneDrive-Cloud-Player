@@ -44,24 +44,43 @@ public class CachedDriveItem
     [JsonPropertyName("mimeType")]
     public string? MimeType { get; set; }
 
-    internal CachedDriveItem Clone() => new()
+    internal CachedDriveItem Clone()
     {
-        ItemId = ItemId,
-        ParentItemId = ParentItemId,
-        IsFolder = IsFolder,
-        Name = Name,
-        Size = Size,
-        ChildCount = ChildCount,
-        MimeType = MimeType
-    };
+        return new CachedDriveItem
+        {
+            ItemId = ItemId,
+            ParentItemId = ParentItemId,
+            IsFolder = IsFolder,
+            Name = Name,
+            Size = Size,
+            ChildCount = ChildCount,
+            MimeType = MimeType
+        };
+    }
 
     internal bool ContentEquals(CachedDriveItem? other)
-        => other is not null
-           && string.Equals(ItemId, other.ItemId, StringComparison.Ordinal)
-           && string.Equals(ParentItemId, other.ParentItemId, StringComparison.Ordinal)
-           && IsFolder == other.IsFolder
-           && string.Equals(Name, other.Name, StringComparison.Ordinal)
-           && Size == other.Size
-           && ChildCount == other.ChildCount
-           && string.Equals(MimeType, other.MimeType, StringComparison.Ordinal);
+    {
+        if (other is null)
+            return false;
+
+        if (!string.Equals(ItemId, other.ItemId, StringComparison.Ordinal))
+            return false;
+
+        if (!string.Equals(ParentItemId, other.ParentItemId, StringComparison.Ordinal))
+            return false;
+
+        if (IsFolder != other.IsFolder)
+            return false;
+
+        if (!string.Equals(Name, other.Name, StringComparison.Ordinal))
+            return false;
+
+        if (Size != other.Size)
+            return false;
+
+        if (ChildCount != other.ChildCount)
+            return false;
+
+        return string.Equals(MimeType, other.MimeType, StringComparison.Ordinal);
+    }
 }

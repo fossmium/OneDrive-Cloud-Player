@@ -101,12 +101,14 @@ public sealed class JsonUserCacheStore : IUserCacheStore
         try
         {
             UserDriveCache? cache = JsonSerializer.Deserialize<UserDriveCache>(json, SerializerOptions);
-            if (cache is null
-                || cache.SchemaVersion != UserDriveCache.CurrentSchemaVersion
-                || !string.Equals(cache.UserId, expectedUserId, StringComparison.Ordinal))
-            {
+            if (cache is null)
                 return null;
-            }
+
+            if (cache.SchemaVersion != UserDriveCache.CurrentSchemaVersion)
+                return null;
+
+            if (!string.Equals(cache.UserId, expectedUserId, StringComparison.Ordinal))
+                return null;
 
             return cache;
         }

@@ -431,38 +431,51 @@ public class MainPageViewModelTests : IDisposable
         return (vm, sessionState, nav, cache);
     }
 
-    private static DriveItem CreateRootDrive(string driveId, string rootId) => new()
+    private static DriveItem CreateRootDrive(string driveId, string rootId)
     {
-        Id = rootId,
-        Folder = new Folder { ChildCount = 2 },
-        ParentReference = new ItemReference { DriveId = driveId }
-    };
+        return new DriveItem
+        {
+            Id = rootId,
+            Folder = new Folder { ChildCount = 2 },
+            ParentReference = new ItemReference { DriveId = driveId }
+        };
+    }
 
-    private static DriveItem CreateSharedDrive(string driveId, string rootId, string name) => new()
+    private static DriveItem CreateSharedDrive(string driveId, string rootId, string name)
     {
-        Id = rootId,
-        Name = name,
-        Folder = new Folder { ChildCount = 2 },
-        RemoteItem = new RemoteItem { ParentReference = new ItemReference { DriveId = driveId } }
-    };
+        return new DriveItem
+        {
+            Id = rootId,
+            Name = name,
+            Folder = new Folder { ChildCount = 2 },
+            RemoteItem = new RemoteItem { ParentReference = new ItemReference { DriveId = driveId } }
+        };
+    }
 
-    private static DriveItem CreateFolder(string itemId, string name) => new()
+    private static DriveItem CreateFolder(string itemId, string name)
     {
-        Id = itemId,
-        Name = name,
-        Folder = new Folder { ChildCount = 1 }
-    };
+        return new DriveItem
+        {
+            Id = itemId,
+            Name = name,
+            Folder = new Folder { ChildCount = 1 }
+        };
+    }
 
-    private static DriveItem CreateVideo(string itemId, string name) => new()
+    private static DriveItem CreateVideo(string itemId, string name)
     {
-        Id = itemId,
-        Name = name,
-        Size = 1024,
-        File = new FileObject { MimeType = "video/mp4" }
-    };
+        return new DriveItem
+        {
+            Id = itemId,
+            Name = name,
+            Size = 1024,
+            File = new FileObject { MimeType = "video/mp4" }
+        };
+    }
 
     private static IReadOnlyList<DriveItem> CreateMediaPage(string itemId, string name, string parentId)
-        =>
+    {
+        return
         [
             new DriveItem
             {
@@ -473,6 +486,7 @@ public class MainPageViewModelTests : IDisposable
                 ParentReference = new ItemReference { Id = parentId }
             }
         ];
+    }
 
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 2000)
     {
@@ -496,20 +510,35 @@ public class MainPageViewModelTests : IDisposable
     private sealed class FakeTimeProvider(DateTimeOffset startUtc) : TimeProvider
     {
         private DateTimeOffset _utcNow = startUtc;
-        public override DateTimeOffset GetUtcNow() => _utcNow;
-        public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            return _utcNow;
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            _utcNow = _utcNow.Add(delta);
+        }
     }
 
     private sealed class ImmediateDispatcher : IUiDispatcher
     {
-        public void Enqueue(Action action) => action();
+        public void Enqueue(Action action)
+        {
+            action();
+        }
+
         public Task EnqueueAsync(Action action)
         {
             action();
             return Task.CompletedTask;
         }
 
-        public Task<T> EnqueueAsync<T>(Func<Task<T>> asyncAction) => asyncAction();
+        public Task<T> EnqueueAsync<T>(Func<Task<T>> asyncAction)
+        {
+            return asyncAction();
+        }
     }
 
     private sealed class FakeNavigationService : INavigationService
@@ -517,7 +546,11 @@ public class MainPageViewModelTests : IDisposable
         public AppPage? LastPage { get; private set; }
         public object? LastParameter { get; private set; }
         public bool CanGoBack => false;
-        public bool GoBack() => false;
+
+        public bool GoBack()
+        {
+            return false;
+        }
 
         public bool Navigate(AppPage page, object? parameter = null)
         {
@@ -530,13 +563,41 @@ public class MainPageViewModelTests : IDisposable
     private sealed class FakeAuthService : IGraphAuthService
     {
         public long CurrentSessionId => 1;
-        public Task InitializeAsync() => Task.CompletedTask;
-        public Task<bool> IsLoggedInAsync() => Task.FromResult(true);
-        public Task<string?> GetAccessTokenAsync() => Task.FromResult<string?>("fake-token");
-        public Task<AuthTokenResult?> GetAccessTokenWithSessionAsync() => Task.FromResult<AuthTokenResult?>(new AuthTokenResult("fake-token", "user-123", CurrentSessionId));
-        public Task<string?> AcquireTokenInteractiveAsync() => Task.FromResult<string?>("fake-token");
-        public Task<string?> GetCurrentUserIdAsync() => Task.FromResult<string?>("user-123");
-        public Task SignOutAsync() => Task.CompletedTask;
+
+        public Task InitializeAsync()
+        {
+            return Task.CompletedTask;
+        }
+
+        public Task<bool> IsLoggedInAsync()
+        {
+            return Task.FromResult(true);
+        }
+
+        public Task<string?> GetAccessTokenAsync()
+        {
+            return Task.FromResult<string?>("fake-token");
+        }
+
+        public Task<AuthTokenResult?> GetAccessTokenWithSessionAsync()
+        {
+            return Task.FromResult<AuthTokenResult?>(new AuthTokenResult("fake-token", "user-123", CurrentSessionId));
+        }
+
+        public Task<string?> AcquireTokenInteractiveAsync()
+        {
+            return Task.FromResult<string?>("fake-token");
+        }
+
+        public Task<string?> GetCurrentUserIdAsync()
+        {
+            return Task.FromResult<string?>("user-123");
+        }
+
+        public Task SignOutAsync()
+        {
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class FakeGraphService : IGraphService
@@ -548,16 +609,45 @@ public class MainPageViewModelTests : IDisposable
         public IReadOnlyList<DriveItem> SharedDrives { get; set; } = Array.Empty<DriveItem>();
         public Func<string, string, Task<IReadOnlyList<DriveItem>?>>? ChildrenFactory { get; set; }
 
-        public Task<Drive?> GetDriveInformationAsync(string driveId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<User?> GetOneDriveUserInformationAsync(CancellationToken cancellationToken = default) => Task.FromResult(CurrentUser);
+        public Task<Drive?> GetDriveInformationAsync(string driveId, CancellationToken cancellationToken = default)
+        {
+            throw new NotImplementedException();
+        }
+
+        public Task<User?> GetOneDriveUserInformationAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(CurrentUser);
+        }
+
         public Task<IReadOnlyList<DriveItem>?> GetChildrenOfItemAsync(string driveId, string itemId, CancellationToken cancellationToken = default)
-            => ChildrenFactory is not null
-                ? ChildrenFactory(driveId, itemId)
-                : Task.FromResult<IReadOnlyList<DriveItem>?>(null);
+        {
+            if (ChildrenFactory is not null)
+                return ChildrenFactory(driveId, itemId);
+
+            return Task.FromResult<IReadOnlyList<DriveItem>?>(null);
+        }
+
         public Task<DriveItem?> GetUserRootDriveAsync(CancellationToken cancellationToken = default)
-            => RootDriveAsyncFactory is not null ? RootDriveAsyncFactory() : Task.FromResult(RootDrive);
-        public Task<IReadOnlyList<DriveItem>> GetSharedDrivesAsync(CancellationToken cancellationToken = default) => Task.FromResult(SharedDrives);
-        public Task<Stream?> GetOneDriveOwnerPhotoAsync(CancellationToken cancellationToken = default) => Task.FromResult(OwnerPhotoStream);
-        public Task<DriveItem?> GetItemInformationAsync(string driveId, string itemId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        {
+            if (RootDriveAsyncFactory is not null)
+                return RootDriveAsyncFactory();
+
+            return Task.FromResult(RootDrive);
+        }
+
+        public Task<IReadOnlyList<DriveItem>> GetSharedDrivesAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(SharedDrives);
+        }
+
+        public Task<Stream?> GetOneDriveOwnerPhotoAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(OwnerPhotoStream);
+        }
+
+        public Task<DriveItem?> GetItemInformationAsync(string driveId, string itemId, CancellationToken cancellationToken = default)
+        {
+            throw new NotImplementedException();
+        }
     }
 }

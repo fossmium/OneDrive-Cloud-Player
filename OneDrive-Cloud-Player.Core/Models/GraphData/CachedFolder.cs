@@ -27,10 +27,13 @@ public sealed class CachedFolder
         set => _items = value ?? new List<CachedDriveItem>();
     }
 
-    internal CachedFolder Clone() => new()
+    internal CachedFolder Clone()
     {
-        FolderId = FolderId,
-        CachedAtUtc = CachedAtUtc,
-        Items = Items.Select(item => item.Clone()).ToList()
-    };
+        return new CachedFolder
+        {
+            FolderId = FolderId,
+            CachedAtUtc = CachedAtUtc,
+            Items = Items.Select(item => item.Clone()).ToList()
+        };
+    }
 }

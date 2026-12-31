@@ -11,126 +11,125 @@ using OneDrive_Cloud_Player.Core.ViewModels;
 using OneDrive_Cloud_Player.Services;
 using WinRT.Interop;
 
-namespace OneDrive_Cloud_Player
+namespace OneDrive_Cloud_Player;
+
+public sealed partial class App : Application
 {
-    public sealed partial class App : Application
+    public static new App Current => (App)Application.Current;
+
+    public MainWindow MainWindow { get; private set; } = null!;
+    public IServiceProvider Services { get; private set; } = null!;
+
+    public App()
     {
-        public static new App Current => (App)Application.Current;
+        InitializeComponent();
+        LibVLCSharp.Shared.Core.Initialize();
+    }
 
-        public MainWindow MainWindow { get; private set; } = null!;
-        public IServiceProvider Services { get; private set; } = null!;
+    private static ServiceProvider ConfigureServices(MainWindow mainWindow)
+    {
+        ServiceCollection services = new ServiceCollection();
 
-        public App()
-        {
-            InitializeComponent();
-            LibVLCSharp.Shared.Core.Initialize();
-        }
+        // WinUI platform services
+        services.AddSingleton<IUiDispatcher>(_ => new WinUiDispatcher(mainWindow.DispatcherQueue));
+        services.AddSingleton<INavigationService>(_ => new WinUiNavigationService(mainWindow.NavigationFrame));
+        services.AddSingleton<IDialogService>(_ => new WinUiDialogService(mainWindow.NavigationFrame));
+        services.AddSingleton<IAppInfoService, WinUiAppInfoService>();
 
-        private static ServiceProvider ConfigureServices(MainWindow mainWindow)
-        {
-            ServiceCollection services = new ServiceCollection();
-
-            // WinUI platform services
-            services.AddSingleton<IUiDispatcher>(_ => new WinUiDispatcher(mainWindow.DispatcherQueue));
-            services.AddSingleton<INavigationService>(_ => new WinUiNavigationService(mainWindow.NavigationFrame));
-            services.AddSingleton<IDialogService>(_ => new WinUiDialogService(mainWindow.NavigationFrame));
-            services.AddSingleton<IAppInfoService, WinUiAppInfoService>();
-
-            // Core cross-platform services
-            services.AddSingleton<ISettingsService>(_ => new JsonSettingsService(legacySettingsProvider: LegacyUwpSettingsImporter.TryRead));
-            services.AddSingleton<IMediaSessionState, MediaSessionState>();
-            services.AddSingleton<IGraphAuthService>(sp => new GraphAuthHelper(
-                uiDispatcher: sp.GetRequiredService<IUiDispatcher>(),
-                configureBuilder: builder =>
-                {
-                    BrokerOptions brokerOptions = new BrokerOptions(BrokerOptions.OperatingSystems.Windows)
-                    {
-                        Title = "Cloud Player for OneDrive"
-                    };
-
-                    builder
-                        .WithParentActivityOrWindow(() => WindowNative.GetWindowHandle(mainWindow))
-                        .WithBroker(brokerOptions);
-                }));
-            services.AddSingleton<IGraphService, GraphHelper>();
-            services.AddSingleton<IUserCacheStore>(_ => new JsonUserCacheStore());
-            services.AddSingleton<OneDriveCacheOptions>();
-            services.AddSingleton<IOneDriveCacheService, OneDriveCacheService>();
-
-            // Scoped per VideoPlayerPage instance so the page and ViewModel share the exact playback backend
-            services.AddScoped<WinUiLibVlcPlaybackService>();
-            services.AddScoped<IMediaPlaybackService>(sp => sp.GetRequiredService<WinUiLibVlcPlaybackService>());
-            services.AddScoped<VideoPlayerPageViewModel>();
-
-            // ViewModels
-            services.AddTransient<LoginPageViewModel>();
-            services.AddScoped<MainPageViewModel>();
-            services.AddTransient<SettingsPageViewModel>();
-
-            return services.BuildServiceProvider();
-        }
-
-        protected override async void OnLaunched(LaunchActivatedEventArgs args)
-        {
-            MainWindow = new MainWindow();
-            Services = ConfigureServices(MainWindow);
-
-            MainWindow.NavigationFrame.NavigationFailed += OnNavigationFailed;
-            MainWindow.Closed += MainWindow_Closed;
-            MainWindow.Activate();
-
-            IGraphAuthService authService = Services.GetRequiredService<IGraphAuthService>();
-            IOneDriveCacheService cacheService = Services.GetRequiredService<IOneDriveCacheService>();
-            INavigationService navigationService = Services.GetRequiredService<INavigationService>();
-
-            try
+        // Core cross-platform services
+        services.AddSingleton<ISettingsService>(_ => new JsonSettingsService(legacySettingsProvider: LegacyUwpSettingsImporter.TryRead));
+        services.AddSingleton<IMediaSessionState, MediaSessionState>();
+        services.AddSingleton<IGraphAuthService>(sp => new GraphAuthHelper(
+            uiDispatcher: sp.GetRequiredService<IUiDispatcher>(),
+            configureBuilder: builder =>
             {
-                if (await authService.IsLoggedInAsync())
+                BrokerOptions brokerOptions = new BrokerOptions(BrokerOptions.OperatingSystems.Windows)
                 {
-                    await cacheService.InitializeAsync();
-                    navigationService.Navigate(AppPage.Main);
-                }
-                else
-                {
-                    navigationService.Navigate(AppPage.Login);
-                }
+                    Title = "Cloud Player for OneDrive"
+                };
+
+                builder
+                    .WithParentActivityOrWindow(() => WindowNative.GetWindowHandle(mainWindow))
+                    .WithBroker(brokerOptions);
+            }));
+        services.AddSingleton<IGraphService, GraphHelper>();
+        services.AddSingleton<IUserCacheStore>(_ => new JsonUserCacheStore());
+        services.AddSingleton<OneDriveCacheOptions>();
+        services.AddSingleton<IOneDriveCacheService, OneDriveCacheService>();
+
+        // Scoped per VideoPlayerPage instance so the page and ViewModel share the exact playback backend
+        services.AddScoped<WinUiLibVlcPlaybackService>();
+        services.AddScoped<IMediaPlaybackService>(sp => sp.GetRequiredService<WinUiLibVlcPlaybackService>());
+        services.AddScoped<VideoPlayerPageViewModel>();
+
+        // ViewModels
+        services.AddTransient<LoginPageViewModel>();
+        services.AddScoped<MainPageViewModel>();
+        services.AddTransient<SettingsPageViewModel>();
+
+        return services.BuildServiceProvider();
+    }
+
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        MainWindow = new MainWindow();
+        Services = ConfigureServices(MainWindow);
+
+        MainWindow.NavigationFrame.NavigationFailed += OnNavigationFailed;
+        MainWindow.Closed += MainWindow_Closed;
+        MainWindow.Activate();
+
+        IGraphAuthService authService = Services.GetRequiredService<IGraphAuthService>();
+        IOneDriveCacheService cacheService = Services.GetRequiredService<IOneDriveCacheService>();
+        INavigationService navigationService = Services.GetRequiredService<INavigationService>();
+
+        try
+        {
+            if (await authService.IsLoggedInAsync())
+            {
+                await cacheService.InitializeAsync();
+                navigationService.Navigate(AppPage.Main);
             }
-            catch (Exception ex)
+            else
             {
-                Debug.WriteLine($"Startup authentication check failed: {ex}");
                 navigationService.Navigate(AppPage.Login);
             }
         }
-
-        private void MainWindow_Closed(object sender, WindowEventArgs args)
+        catch (Exception ex)
         {
-            try
+            Debug.WriteLine($"Startup authentication check failed: {ex}");
+            navigationService.Navigate(AppPage.Login);
+        }
+    }
+
+    private void MainWindow_Closed(object sender, WindowEventArgs args)
+    {
+        try
+        {
+            if (MainWindow.NavigationFrame.Content is IDisposable disposablePage)
             {
-                if (MainWindow.NavigationFrame.Content is IDisposable disposablePage)
-                {
-                    disposablePage.Dispose();
-                }
-
-                ISettingsService settingsService = Services.GetRequiredService<ISettingsService>();
-                settingsService.Flush();
-
-                IOneDriveCacheService cacheService = Services.GetRequiredService<IOneDriveCacheService>();
-                cacheService.FlushAsync().GetAwaiter().GetResult();
-
-                if (Services is IDisposable disposableServices)
-                {
-                    disposableServices.Dispose();
-                }
+                disposablePage.Dispose();
             }
-            catch (Exception ex)
+
+            ISettingsService settingsService = Services.GetRequiredService<ISettingsService>();
+            settingsService.Flush();
+
+            IOneDriveCacheService cacheService = Services.GetRequiredService<IOneDriveCacheService>();
+            cacheService.FlushAsync().GetAwaiter().GetResult();
+
+            if (Services is IDisposable disposableServices)
             {
-                Debug.WriteLine($"Failed to flush state on window close: {ex.Message}");
+                disposableServices.Dispose();
             }
         }
-
-        private static void OnNavigationFailed(object sender, NavigationFailedEventArgs e)
+        catch (Exception ex)
         {
-            throw new Exception("Failed to load Page " + e.SourcePageType.FullName);
+            Debug.WriteLine($"Failed to flush state on window close: {ex.Message}");
         }
+    }
+
+    private static void OnNavigationFailed(object sender, NavigationFailedEventArgs e)
+    {
+        throw new Exception("Failed to load Page " + e.SourcePageType.FullName);
     }
 }

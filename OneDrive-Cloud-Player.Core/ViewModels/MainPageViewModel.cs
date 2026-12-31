@@ -59,10 +59,11 @@ public class MainPageViewModel : ObservableObject, IDisposable
         get => _selectedDriveFolder;
         set
         {
-            if (SetProperty(ref _selectedDriveFolder, value) && !_suppressDriveSelectionLoad)
-            {
-                _ = LoadChildrenFromDriveAsync();
-            }
+            bool changed = SetProperty(ref _selectedDriveFolder, value);
+            if (!changed || _suppressDriveSelectionLoad)
+                return;
+
+            _ = LoadChildrenFromDriveAsync();
         }
     }
 
@@ -222,10 +223,11 @@ public class MainPageViewModel : ObservableObject, IDisposable
 
             await _dispatcher.EnqueueAsync(() =>
             {
-                if (_disposed || Volatile.Read(ref _sessionVersion) != sessionVersion)
-                {
+                if (_disposed)
                     return;
-                }
+
+                if (Volatile.Read(ref _sessionVersion) != sessionVersion)
+                    return;
 
                 List<CachedDrive> driveListCopy = refreshedDrives.ToList();
                 bool userNavigatedDuringReload = Volatile.Read(ref _explorerRequestVersion) != reloadVersion;
@@ -297,10 +299,13 @@ public class MainPageViewModel : ObservableObject, IDisposable
             IReadOnlyList<CachedDrive> localDriveList = await _cacheService.GetDrivesAsync();
             _dispatcher.Enqueue(() =>
             {
-                if (!_disposed && Volatile.Read(ref _sessionVersion) == sessionVersion)
-                {
-                    DriveList = localDriveList.ToList();
-                }
+                if (_disposed)
+                    return;
+
+                if (Volatile.Read(ref _sessionVersion) != sessionVersion)
+                    return;
+
+                DriveList = localDriveList.ToList();
             });
             Debug.WriteLine(" + Retrieved drives.");
         }
@@ -529,13 +534,20 @@ public class MainPageViewModel : ObservableObject, IDisposable
     }
 
     private bool IsStaleExplorerRequest(long requestVersion, CachedDrive requestedDrive)
-        => Volatile.Read(ref _explorerRequestVersion) != requestVersion
-           || !IsSameDrive(SelectedDriveFolder, requestedDrive);
+    {
+        if (Volatile.Read(ref _explorerRequestVersion) != requestVersion)
+            return true;
+
+        return !IsSameDrive(SelectedDriveFolder, requestedDrive);
+    }
 
     private static bool IsSameDrive(CachedDrive? left, CachedDrive? right)
-        => left is not null
-           && right is not null
-           && DriveKey.FromDrive(left) == DriveKey.FromDrive(right);
+    {
+        if (left is null || right is null)
+            return false;
+
+        return DriveKey.FromDrive(left) == DriveKey.FromDrive(right);
+    }
 
     private void OpenItemWithVideoPlayer(CachedDriveItem selectedExplorerItem)
     {
