@@ -54,5 +54,38 @@ namespace OneDrive_Cloud_Player.Services
 
             return tcs.Task;
         }
+
+        public Task<T> EnqueueAsync<T>(Func<Task<T>> asyncAction)
+        {
+            if (_dispatcherQueue.HasThreadAccess)
+            {
+                return asyncAction();
+            }
+
+            TaskCompletionSource<T> tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool queued = _dispatcherQueue.TryEnqueue(async () =>
+            {
+                try
+                {
+                    T result = await asyncAction();
+                    tcs.TrySetResult(result);
+                }
+                catch (OperationCanceledException)
+                {
+                    tcs.TrySetCanceled();
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            });
+
+            if (!queued)
+            {
+                tcs.TrySetCanceled();
+            }
+
+            return tcs.Task;
+        }
     }
 }

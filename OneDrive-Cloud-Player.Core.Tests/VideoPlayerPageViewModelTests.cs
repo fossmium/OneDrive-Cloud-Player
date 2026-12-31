@@ -160,6 +160,46 @@ public class VideoPlayerPageViewModelTests
         Assert.Equal(1, nav.GoBackCalls);
     }
 
+    [Fact]
+    public async Task MediaPlayerPlaying_RunsTrackQueriesOnDispatcher_AndSwallowsDispatcherCancellation()
+    {
+        bool insideDispatcher = false;
+        bool queriedTracksInsideDispatcher = false;
+        FakePlaybackService playback = new()
+        {
+            SubtitleTracks = [new MediaTrack(-1, "Disable"), new MediaTrack(2, "English")],
+            PreferredSubtitle = new MediaTrack(2, "English"),
+            OnTrackQuery = () => queriedTracksInsideDispatcher = insideDispatcher
+        };
+        MediaSessionState sessionState = new();
+        CachedDriveItem ep1 = new() { ItemId = "ep1", Name = "Episode 1.mkv", IsFolder = false };
+        sessionState.SetCurrentFolderItems([ep1]);
+
+        TrackingDispatcher dispatcher = new(
+            onEnter: () => insideDispatcher = true,
+            onExit: () => insideDispatcher = false);
+
+        using VideoPlayerPageViewModel vm = new(
+            playback,
+            new FakeGraphService(),
+            new FakeSettingsService(),
+            sessionState,
+            new FakeNavigationService(),
+            dispatcher);
+
+        vm.Activate(new MediaWrapper(ep1, "drive-1"));
+        await vm.InitializePlaybackAsync(null);
+
+        await vm.HandleMediaPlayingAsync();
+        Assert.True(queriedTracksInsideDispatcher);
+        Assert.Equal(2, vm.SubtitleTracks.Count);
+
+        // Simulate window closing while Playing fires: EnqueueAsync returns a canceled task.
+        dispatcher.ReturnCanceled = true;
+        playback.RaisePlaying();
+        await Task.Delay(50);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 2000)
     {
         DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
@@ -179,12 +219,67 @@ public class VideoPlayerPageViewModelTests
             action();
             return Task.CompletedTask;
         }
+
+        public Task<T> EnqueueAsync<T>(Func<Task<T>> asyncAction) => asyncAction();
+    }
+
+    private sealed class TrackingDispatcher(Action onEnter, Action onExit) : IUiDispatcher
+    {
+        public bool ReturnCanceled { get; set; }
+
+        public void Enqueue(Action action)
+        {
+            if (ReturnCanceled)
+            {
+                return;
+            }
+
+            onEnter();
+            try
+            {
+                action();
+            }
+            finally
+            {
+                onExit();
+            }
+        }
+
+        public Task EnqueueAsync(Action action)
+        {
+            if (ReturnCanceled)
+            {
+                return Task.FromCanceled(new CancellationToken(canceled: true));
+            }
+
+            onEnter();
+            try
+            {
+                action();
+                return Task.CompletedTask;
+            }
+            finally
+            {
+                onExit();
+            }
+        }
+
+        public Task<T> EnqueueAsync<T>(Func<Task<T>> asyncAction)
+        {
+            if (ReturnCanceled)
+            {
+                return Task.FromCanceled<T>(new CancellationToken(canceled: true));
+            }
+
+            return asyncAction();
+        }
     }
 
     private sealed class FakeSettingsService : ISettingsService
     {
         public int MediaVolume { get; set; } = 100;
         public bool ShowDefaultSubtitles { get; set; } = true;
+        public void Flush() { }
     }
 
     private sealed class FakeNavigationService : INavigationService
@@ -247,6 +342,7 @@ public class VideoPlayerPageViewModelTests
         public MediaTrack? PreferredSubtitle { get; set; }
         public IReadOnlyList<MediaTrack> AudioTracks { get; set; } = Array.Empty<MediaTrack>();
         public MediaTrack? PreferredAudio { get; set; }
+        public Action? OnTrackQuery { get; set; }
 
         public event EventHandler? Playing;
         public event EventHandler? Paused;
@@ -283,7 +379,11 @@ public class VideoPlayerPageViewModelTests
             IsPlaying = false;
         }
 
-        public IReadOnlyList<MediaTrack> GetEmbeddedSubtitleTracks() => SubtitleTracks;
+        public IReadOnlyList<MediaTrack> GetEmbeddedSubtitleTracks()
+        {
+            OnTrackQuery?.Invoke();
+            return SubtitleTracks;
+        }
         public MediaTrack? GetPreferredSubtitleTrack() => PreferredSubtitle;
         public void SetSubtitleTrack(int trackId)
         {

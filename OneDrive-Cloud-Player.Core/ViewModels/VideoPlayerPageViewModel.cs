@@ -256,69 +256,73 @@ public class VideoPlayerPageViewModel : ObservableObject, IDisposable, INavigabl
 
     private async void MediaPlayer_Playing(object? sender, EventArgs e)
     {
+        try
+        {
+            await HandleMediaPlayingAsync().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected if the UI dispatcher shuts down while the window is closing.
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"MediaPlayer_Playing failed: {ex}");
+        }
+    }
+
+    internal Task HandleMediaPlayingAsync()
+    {
         if (_disposed)
         {
-            return;
+            return Task.CompletedTask;
         }
 
         Debug.WriteLine($"{DateTime.Now:hh:mm:ss.fff}: Media is playing");
 
-        if (_isFirstPlaying || _isReloading)
+        // Run track queries and UI updates through the UI dispatcher so they stay off the LibVLC
+        // callback thread while remaining serialized with playback disposal on the UI thread.
+        return _dispatcher.EnqueueAsync(() =>
         {
-            IReadOnlyList<MediaTrack> subtitleTracks = Array.Empty<MediaTrack>();
-            MediaTrack? selectedSubtitleTrack = null;
-            IReadOnlyList<MediaTrack> audioTracks = Array.Empty<MediaTrack>();
-            MediaTrack? selectedAudioTrack = null;
-
-            // Query LibVLC tracks off the LibVLC callback thread to avoid deadlocks.
-            await Task.Run(() =>
+            if (_disposed || !_playback.IsInitialized)
             {
-                if (_disposed || !_playback.IsInitialized)
-                {
-                    return;
-                }
-
-                subtitleTracks = _playback.GetEmbeddedSubtitleTracks();
-                selectedSubtitleTrack = _playback.GetPreferredSubtitleTrack();
-                audioTracks = _playback.GetEmbeddedAudioTracks();
-                selectedAudioTrack = _playback.GetPreferredAudioTrack();
-            });
-
-            if (_isFirstPlaying)
-            {
-                _isFirstPlaying = false;
+                return;
             }
 
-            if (_isReloading)
+            if (_isFirstPlaying || _isReloading)
             {
-                _isReloading = false;
+                IReadOnlyList<MediaTrack> subtitleTracks = _playback.GetEmbeddedSubtitleTracks();
+                MediaTrack? selectedSubtitleTrack = _playback.GetPreferredSubtitleTrack();
+                IReadOnlyList<MediaTrack> audioTracks = _playback.GetEmbeddedAudioTracks();
+                MediaTrack? selectedAudioTrack = _playback.GetPreferredAudioTrack();
 
-                if (_selectedSubtitleTrack.HasValue)
+                if (_isFirstPlaying)
                 {
-                    int prevSubId = _selectedSubtitleTrack.Value.Id;
-                    MediaTrack match = subtitleTracks.FirstOrDefault(t => t.Id == prevSubId);
-                    if (!string.IsNullOrEmpty(match.Name))
-                    {
-                        selectedSubtitleTrack = match;
-                    }
+                    _isFirstPlaying = false;
                 }
 
-                if (_selectedAudioTrack.HasValue)
+                if (_isReloading)
                 {
-                    int prevAudioId = _selectedAudioTrack.Value.Id;
-                    MediaTrack match = audioTracks.FirstOrDefault(t => t.Id == prevAudioId);
-                    if (!string.IsNullOrEmpty(match.Name))
-                    {
-                        selectedAudioTrack = match;
-                    }
-                }
-            }
+                    _isReloading = false;
 
-            await _dispatcher.EnqueueAsync(() =>
-            {
-                if (_disposed)
-                {
-                    return;
+                    if (_selectedSubtitleTrack.HasValue)
+                    {
+                        int prevSubId = _selectedSubtitleTrack.Value.Id;
+                        MediaTrack match = subtitleTracks.FirstOrDefault(t => t.Id == prevSubId);
+                        if (!string.IsNullOrEmpty(match.Name))
+                        {
+                            selectedSubtitleTrack = match;
+                        }
+                    }
+
+                    if (_selectedAudioTrack.HasValue)
+                    {
+                        int prevAudioId = _selectedAudioTrack.Value.Id;
+                        MediaTrack match = audioTracks.FirstOrDefault(t => t.Id == prevAudioId);
+                        if (!string.IsNullOrEmpty(match.Name))
+                        {
+                            selectedAudioTrack = match;
+                        }
+                    }
                 }
 
                 SubtitleTracks.Clear();
@@ -335,14 +339,6 @@ public class VideoPlayerPageViewModel : ObservableObject, IDisposable, INavigabl
 
                 SelectedSubtitleTrack = selectedSubtitleTrack;
                 SelectedAudioTrack = selectedAudioTrack;
-            });
-        }
-
-        _dispatcher.Enqueue(() =>
-        {
-            if (_disposed || !_playback.IsInitialized)
-            {
-                return;
             }
 
             VideoLength = _playback.Length;
@@ -374,10 +370,13 @@ public class VideoPlayerPageViewModel : ObservableObject, IDisposable, INavigabl
 
     private void MediaPlayer_MediaChanged(object? sender, EventArgs e)
     {
-        if (!_isReloading)
+        _dispatcher.Enqueue(() =>
         {
-            _isFirstPlaying = true;
-        }
+            if (!_disposed && !_isReloading)
+            {
+                _isFirstPlaying = true;
+            }
+        });
     }
 
     private void ReloadIntervalTimer_Elapsed(object? sender, ElapsedEventArgs e)

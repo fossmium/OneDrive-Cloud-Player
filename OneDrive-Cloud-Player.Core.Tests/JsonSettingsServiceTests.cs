@@ -25,16 +25,18 @@ public class JsonSettingsServiceTests : IDisposable
     [Fact]
     public void Updates_PersistAcrossInstances_AndClampVolume()
     {
-        JsonSettingsService writer = new(_tempDir);
+        using JsonSettingsService writer = new(_tempDir, saveDebounceDelay: TimeSpan.FromMilliseconds(20));
         writer.MediaVolume = 150;
         writer.ShowDefaultSubtitles = false;
+        writer.Flush();
 
-        JsonSettingsService reader = new(_tempDir);
+        using JsonSettingsService reader = new(_tempDir, saveDebounceDelay: TimeSpan.FromMilliseconds(20));
         Assert.Equal(100, reader.MediaVolume);
         Assert.False(reader.ShowDefaultSubtitles);
 
         reader.MediaVolume = -10;
-        JsonSettingsService readerAfterClamp = new(_tempDir);
+        reader.Flush();
+        using JsonSettingsService readerAfterClamp = new(_tempDir);
         Assert.Equal(0, readerAfterClamp.MediaVolume);
     }
 
@@ -43,7 +45,7 @@ public class JsonSettingsServiceTests : IDisposable
     {
         File.WriteAllText(Path.Combine(_tempDir, "settings.json"), "{ not-valid-json");
 
-        JsonSettingsService service = new(_tempDir);
+        using JsonSettingsService service = new(_tempDir);
 
         Assert.Equal(100, service.MediaVolume);
         Assert.True(service.ShowDefaultSubtitles);
@@ -53,7 +55,7 @@ public class JsonSettingsServiceTests : IDisposable
     public void LegacySettingsProvider_ImportsOnceWhenFileDoesNotExist()
     {
         int providerCalls = 0;
-        JsonSettingsService firstRun = new(_tempDir, () =>
+        using JsonSettingsService firstRun = new(_tempDir, () =>
         {
             providerCalls++;
             return new JsonSettingsService.InitialSettings(MediaVolume: 42, ShowDefaultSubtitles: false);
@@ -63,7 +65,7 @@ public class JsonSettingsServiceTests : IDisposable
         Assert.Equal(42, firstRun.MediaVolume);
         Assert.False(firstRun.ShowDefaultSubtitles);
 
-        JsonSettingsService secondRun = new(_tempDir, () =>
+        using JsonSettingsService secondRun = new(_tempDir, () =>
         {
             providerCalls++;
             return new JsonSettingsService.InitialSettings(MediaVolume: 99, ShowDefaultSubtitles: true);
@@ -75,10 +77,54 @@ public class JsonSettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task RapidVolumeChanges_CoalesceAndPersistOffCallingThread()
+    {
+        using JsonSettingsService service = new(_tempDir, saveDebounceDelay: TimeSpan.FromMilliseconds(80));
+
+        for (int i = 1; i <= 50; i++)
+        {
+            service.MediaVolume = i;
+        }
+
+        // In-memory state updates immediately without synchronously writing for every step.
+        Assert.Equal(50, service.MediaVolume);
+        Assert.Equal(0, service.PersistCount);
+
+        DateTime deadline = DateTime.UtcNow.AddSeconds(2);
+        while (service.PersistCount == 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(15);
+        }
+
+        Assert.Equal(1, service.PersistCount);
+
+        using JsonSettingsService reader = new(_tempDir);
+        Assert.Equal(50, reader.MediaVolume);
+    }
+
+    [Fact]
+    public void SeparateInstances_MergeDistinctPreferencesWithoutOverwritingEachOther()
+    {
+        using JsonSettingsService playerA = new(_tempDir, saveDebounceDelay: TimeSpan.FromMilliseconds(20));
+        using JsonSettingsService playerB = new(_tempDir, saveDebounceDelay: TimeSpan.FromMilliseconds(20));
+
+        // Player A disables subtitles; Player B (with its stale startup snapshot) changes volume.
+        playerA.ShowDefaultSubtitles = false;
+        playerA.Flush();
+
+        playerB.MediaVolume = 35;
+        playerB.Flush();
+
+        using JsonSettingsService reader = new(_tempDir);
+        Assert.Equal(35, reader.MediaVolume);
+        Assert.False(reader.ShowDefaultSubtitles);
+    }
+
+    [Fact]
     public async Task SeparateInstances_UseUniqueTempFilesDuringConcurrentWrites()
     {
-        JsonSettingsService first = new(_tempDir);
-        JsonSettingsService second = new(_tempDir);
+        using JsonSettingsService first = new(_tempDir, saveDebounceDelay: TimeSpan.FromMilliseconds(5));
+        using JsonSettingsService second = new(_tempDir, saveDebounceDelay: TimeSpan.FromMilliseconds(5));
 
         Task[] tasks =
         [
@@ -87,6 +133,7 @@ public class JsonSettingsServiceTests : IDisposable
                 for (int i = 1; i <= 20; i++)
                 {
                     first.MediaVolume = i;
+                    first.Flush();
                 }
             }),
             Task.Run(() =>
@@ -94,6 +141,7 @@ public class JsonSettingsServiceTests : IDisposable
                 for (int i = 21; i <= 40; i++)
                 {
                     second.MediaVolume = i;
+                    second.Flush();
                 }
             })
         ];
@@ -101,7 +149,7 @@ public class JsonSettingsServiceTests : IDisposable
         await Task.WhenAll(tasks);
 
         Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
-        JsonSettingsService reader = new(_tempDir);
+        using JsonSettingsService reader = new(_tempDir);
         Assert.InRange(reader.MediaVolume, 1, 40);
     }
 

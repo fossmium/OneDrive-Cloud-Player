@@ -230,6 +230,59 @@ public class CacheHelperTests : IDisposable
         Assert.NotNull(content);
     }
 
+    [Fact]
+    public async Task WriteGraphCacheAsync_SkipsEmptyUninitializedCache_PreservingExistingFile()
+    {
+        string existingJson = "[{\"userId\":\"user-123\",\"drives\":[{\"driveId\":\"d1\",\"id\":\"root\",\"driveName\":\"Saved Drive\",\"items\":[]}]}]";
+        string cacheFile = Path.Combine(_tempDir, "graphcache.json");
+        await System.IO.File.WriteAllTextAsync(cacheFile, existingJson);
+
+        CacheHelper uninitializedHelper = CreateCacheHelper();
+        Assert.False(uninitializedHelper.HasCacheEntries);
+
+        await uninitializedHelper.WriteGraphCacheAsync();
+
+        string afterFlush = await System.IO.File.ReadAllTextAsync(cacheFile);
+        Assert.Equal(existingJson, afterFlush);
+    }
+
+    [Fact]
+    public async Task ColdCacheLoads_ReturnGraphResultsWhenDiskPersistenceFails()
+    {
+        // Occupy graphcache.json with a directory so File.Move fails with IOException/UnauthorizedAccessException.
+        System.IO.Directory.CreateDirectory(Path.Combine(_tempDir, "graphcache.json"));
+
+        DriveItemChildrenCollectionPage page = new();
+        page.Add(new DriveItem
+        {
+            Id = "vid-1",
+            Name = "clip.mp4",
+            Size = 512,
+            File = new Microsoft.Graph.File { MimeType = "video/mp4" }
+        });
+
+        FakeGraphService graph = new()
+        {
+            RootDrive = new DriveItem
+            {
+                Id = "root-id",
+                Folder = new Folder { ChildCount = 1 },
+                ParentReference = new ItemReference { DriveId = "drive-1" }
+            },
+            ChildrenFactory = (_, _) => Task.FromResult<IDriveItemChildrenCollectionPage?>(page)
+        };
+
+        CacheHelper helper = CreateCacheHelper(graph);
+        await helper.InitializeAsync(hasAlreadyLoggedIn: true);
+
+        List<CachedDrive> drives = await helper.GetDrivesAsync();
+        Assert.Single(drives);
+
+        List<CachedDriveItem>? items = await helper.GetCachedChildrenFromDriveAsync("drive-1", "root-id");
+        Assert.NotNull(items);
+        Assert.Equal("vid-1", Assert.Single(items).ItemId);
+    }
+
     private CacheHelper CreateCacheHelper(FakeGraphService? graph = null)
         => new(graph ?? new FakeGraphService(), new FakeAuthService(), new JsonHandler(_tempDir));
 

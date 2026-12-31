@@ -25,16 +25,22 @@ public class GraphAuthHelper : IGraphAuthService
     private static readonly KeyValuePair<string, string> LinuxKeyringAttr1 = new("Version", "1");
     private static readonly KeyValuePair<string, string> LinuxKeyringAttr2 = new("ProductGroup", "OneDriveCloudPlayer");
 
-    private readonly IPublicClientApplication _publicClientApplication;
+    private readonly IPublicClientApplication? _publicClientApplication;
+    private readonly IUiDispatcher? _uiDispatcher;
     private readonly string _cacheDirectory;
     private readonly SemaphoreSlim _initLock = new(1, 1);
+    private readonly Func<Task> _initializeCore;
+    private readonly Func<Task<AuthenticationResult>> _acquireTokenSilentCore;
+    private readonly Func<Task<AuthenticationResult>> _acquireTokenInteractiveCore;
     private bool _cacheInitialized;
 
     public GraphAuthHelper(
         string? clientId = null,
         string? cacheDirectory = null,
+        IUiDispatcher? uiDispatcher = null,
         Action<PublicClientApplicationBuilder>? configureBuilder = null)
     {
+        _uiDispatcher = uiDispatcher;
         _cacheDirectory = cacheDirectory ?? AppStoragePaths.GetAppDataDirectory();
         PublicClientApplicationBuilder builder = PublicClientApplicationBuilder
             .Create(clientId ?? DefaultClientId)
@@ -42,11 +48,37 @@ public class GraphAuthHelper : IGraphAuthService
 
         configureBuilder?.Invoke(builder);
         _publicClientApplication = builder.Build();
+        _initializeCore = InitializeCacheAsync;
+        _acquireTokenSilentCore = async () =>
+        {
+            IEnumerable<IAccount> accounts = await _publicClientApplication.GetAccountsAsync().ConfigureAwait(false);
+            return await _publicClientApplication
+                .AcquireTokenSilent(DefaultScopes, accounts.FirstOrDefault())
+                .ExecuteAsync()
+                .ConfigureAwait(false);
+        };
+        _acquireTokenInteractiveCore = () =>
+            _publicClientApplication.AcquireTokenInteractive(DefaultScopes).ExecuteAsync();
     }
 
-    public async Task InitializeAsync()
+    internal GraphAuthHelper(
+        IUiDispatcher? uiDispatcher,
+        Func<Task> initializeCore,
+        Func<Task<AuthenticationResult>> acquireTokenSilentCore,
+        Func<Task<AuthenticationResult>> acquireTokenInteractiveCore)
     {
-        if (_cacheInitialized)
+        _uiDispatcher = uiDispatcher;
+        _cacheDirectory = string.Empty;
+        _initializeCore = initializeCore;
+        _acquireTokenSilentCore = acquireTokenSilentCore;
+        _acquireTokenInteractiveCore = acquireTokenInteractiveCore;
+    }
+
+    public Task InitializeAsync() => _initializeCore();
+
+    private async Task InitializeCacheAsync()
+    {
+        if (_cacheInitialized || _publicClientApplication is null)
         {
             return;
         }
@@ -97,6 +129,10 @@ public class GraphAuthHelper : IGraphAuthService
     public async Task<bool> IsLoggedInAsync()
     {
         await InitializeAsync().ConfigureAwait(false);
+        if (_publicClientApplication is null)
+        {
+            return false;
+        }
 
         IEnumerable<IAccount> accounts = await _publicClientApplication.GetAccountsAsync().ConfigureAwait(false);
         IAccount? account = accounts.FirstOrDefault();
@@ -128,21 +164,18 @@ public class GraphAuthHelper : IGraphAuthService
         AuthenticationResult? result = null;
         try
         {
-            IEnumerable<IAccount> accounts = await _publicClientApplication.GetAccountsAsync().ConfigureAwait(false);
-            result = await _publicClientApplication
-                .AcquireTokenSilent(DefaultScopes, accounts.FirstOrDefault())
-                .ExecuteAsync()
-                .ConfigureAwait(false);
+            result = await _acquireTokenSilentCore().ConfigureAwait(false);
         }
         catch (MsalUiRequiredException ex)
         {
             Debug.WriteLine($"MsalUiRequiredException: {ex.Message}");
             try
             {
-                result = await _publicClientApplication
-                    .AcquireTokenInteractive(DefaultScopes)
-                    .ExecuteAsync()
-                    .ConfigureAwait(false);
+                result = await ExecuteInteractiveAsync().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                Debug.WriteLine("Interactive token acquisition canceled.");
             }
             catch (MsalException msalEx)
             {
@@ -164,11 +197,13 @@ public class GraphAuthHelper : IGraphAuthService
 
         try
         {
-            AuthenticationResult result = await _publicClientApplication
-                .AcquireTokenInteractive(DefaultScopes)
-                .ExecuteAsync()
-                .ConfigureAwait(false);
+            AuthenticationResult result = await ExecuteInteractiveAsync().ConfigureAwait(false);
             return result?.AccessToken;
+        }
+        catch (OperationCanceledException)
+        {
+            Debug.WriteLine("Interactive token acquisition canceled.");
+            return null;
         }
         catch (MsalException msalEx)
         {
@@ -177,9 +212,21 @@ public class GraphAuthHelper : IGraphAuthService
         }
     }
 
+    private Task<AuthenticationResult> ExecuteInteractiveAsync()
+    {
+        // WAM requires interactive token acquisition to start on the UI thread.
+        return _uiDispatcher is not null
+            ? _uiDispatcher.EnqueueAsync(_acquireTokenInteractiveCore)
+            : _acquireTokenInteractiveCore();
+    }
+
     public async Task<string?> GetCurrentUserIdAsync()
     {
         await InitializeAsync().ConfigureAwait(false);
+        if (_publicClientApplication is null)
+        {
+            return null;
+        }
 
         IEnumerable<IAccount> accounts = await _publicClientApplication.GetAccountsAsync().ConfigureAwait(false);
         IAccount? account = accounts.FirstOrDefault();
@@ -189,6 +236,10 @@ public class GraphAuthHelper : IGraphAuthService
     public async Task SignOutAsync()
     {
         await InitializeAsync().ConfigureAwait(false);
+        if (_publicClientApplication is null)
+        {
+            return;
+        }
 
         IEnumerable<IAccount> accounts = await _publicClientApplication.GetAccountsAsync().ConfigureAwait(false);
         foreach (IAccount account in accounts.ToList())

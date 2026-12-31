@@ -20,6 +20,17 @@ public class CacheHelper
     public OneDriveCache? CurrentUserCache { get; private set; }
     public List<OneDriveCache> Cache { get; private set; } = new();
 
+    public bool HasCacheEntries
+    {
+        get
+        {
+            lock (_cacheLock)
+            {
+                return Cache.Count > 0;
+            }
+        }
+    }
+
     public CacheHelper(IGraphService graph, IGraphAuthService auth, JsonHandler jsonHandler)
     {
         _graph = graph;
@@ -135,10 +146,19 @@ public class CacheHelper
             string jsonToWrite;
             lock (_cacheLock)
             {
+                if (Cache.Count == 0)
+                {
+                    return;
+                }
+
                 jsonToWrite = JsonConvert.SerializeObject(Cache, Formatting.None);
             }
 
             await _jsonHandler.WriteJsonAsync(jsonToWrite, CacheFileName).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Debug.WriteLine($"Failed to persist {CacheFileName}: {ex.Message}");
         }
         finally
         {

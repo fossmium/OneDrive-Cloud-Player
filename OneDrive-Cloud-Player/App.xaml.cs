@@ -40,17 +40,19 @@ namespace OneDrive_Cloud_Player
             services.AddSingleton<JsonHandler>(_ => new JsonHandler());
             services.AddSingleton<ISettingsService>(_ => new JsonSettingsService(legacySettingsProvider: LegacyUwpSettingsImporter.TryRead));
             services.AddSingleton<IMediaSessionState, MediaSessionState>();
-            services.AddSingleton<IGraphAuthService>(_ => new GraphAuthHelper(configureBuilder: builder =>
-            {
-                BrokerOptions brokerOptions = new BrokerOptions(BrokerOptions.OperatingSystems.Windows)
+            services.AddSingleton<IGraphAuthService>(sp => new GraphAuthHelper(
+                uiDispatcher: sp.GetRequiredService<IUiDispatcher>(),
+                configureBuilder: builder =>
                 {
-                    Title = "Cloud Player for OneDrive"
-                };
+                    BrokerOptions brokerOptions = new BrokerOptions(BrokerOptions.OperatingSystems.Windows)
+                    {
+                        Title = "Cloud Player for OneDrive"
+                    };
 
-                builder
-                    .WithParentActivityOrWindow(() => WindowNative.GetWindowHandle(mainWindow))
-                    .WithBroker(brokerOptions);
-            }));
+                    builder
+                        .WithParentActivityOrWindow(() => WindowNative.GetWindowHandle(mainWindow))
+                        .WithBroker(brokerOptions);
+                }));
             services.AddSingleton<IGraphService, GraphHelper>();
             services.AddSingleton<CacheHelper>();
 
@@ -108,12 +110,18 @@ namespace OneDrive_Cloud_Player
                     disposablePage.Dispose();
                 }
 
+                ISettingsService settingsService = Services.GetRequiredService<ISettingsService>();
+                settingsService.Flush();
+
                 CacheHelper cacheHelper = Services.GetRequiredService<CacheHelper>();
-                cacheHelper.WriteGraphCacheAsync().GetAwaiter().GetResult();
+                if (cacheHelper.HasCacheEntries)
+                {
+                    cacheHelper.WriteGraphCacheAsync().GetAwaiter().GetResult();
+                }
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"Failed to flush cache on window close: {ex.Message}");
+                Debug.WriteLine($"Failed to flush state on window close: {ex.Message}");
             }
         }
 
