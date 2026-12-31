@@ -20,17 +20,20 @@ public class SettingsPageViewModelTests
             new FakeDialogService());
 
         Assert.True(vm.IsClearCacheEnabled);
+        Assert.True(vm.ToMainPageCommand.CanExecute(null));
         Assert.Equal(string.Empty, vm.CacheStatusMessage);
 
         Task clearTask = vm.ClearCacheCommand.ExecuteAsync(null);
         Assert.False(vm.IsClearCacheEnabled);
         Assert.False(vm.ClearCacheCommand.CanExecute(null));
+        Assert.False(vm.ToMainPageCommand.CanExecute(null));
 
         gate.SetResult();
         await clearTask;
 
         Assert.Equal(1, cacheService.ClearCallCount);
         Assert.True(vm.IsClearCacheEnabled);
+        Assert.True(vm.ToMainPageCommand.CanExecute(null));
         Assert.Equal("Cache cleared.", vm.CacheStatusMessage);
     }
 

@@ -43,6 +43,7 @@ public class SettingsPageViewModel : ObservableObject
             if (SetProperty(ref _isClearCacheEnabled, value))
             {
                 ClearCacheCommand.NotifyCanExecuteChanged();
+                ToMainPageCommand.NotifyCanExecuteChanged();
             }
         }
     }
@@ -69,7 +70,7 @@ public class SettingsPageViewModel : ObservableObject
         AppVersion = appInfo.Version;
         PackageDisplayName = appInfo.DisplayName;
 
-        ToMainPageCommand = new RelayCommand(ToMainPage);
+        ToMainPageCommand = new RelayCommand(ToMainPage, () => IsClearCacheEnabled);
         DisplayWhatsNewDialogCommand = new AsyncRelayCommand(DisplayWhatsNewDialogAsync);
         ClearCacheCommand = new AsyncRelayCommand(ClearCacheAsync, () => IsClearCacheEnabled);
     }

@@ -64,7 +64,7 @@ namespace OneDrive_Cloud_Player
 
             // ViewModels
             services.AddTransient<LoginPageViewModel>();
-            services.AddTransient<MainPageViewModel>();
+            services.AddScoped<MainPageViewModel>();
             services.AddTransient<SettingsPageViewModel>();
 
             return services.BuildServiceProvider();

@@ -260,8 +260,10 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
 
     public async Task ClearCurrentUserCacheAsync(CancellationToken cancellationToken = default)
     {
-        string? userId;
-        CancellationTokenSource? oldCts;
+        cancellationToken.ThrowIfCancellationRequested();
+
+        string? initialUserId;
+        CancellationTokenSource? preLockCts;
 
         lock (_stateLock)
         {
@@ -270,21 +272,37 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
                 return;
             }
 
-            userId = _currentCache?.UserId;
-            oldCts = AdvanceSessionLocked(createReplacementCts: true);
-            _currentCache = string.IsNullOrEmpty(userId) ? null : new UserDriveCache(userId);
+            initialUserId = _currentCache?.UserId;
+            preLockCts = AdvanceSessionLocked(createReplacementCts: true);
         }
 
-        CancelAndDispose(oldCts);
-
-        if (string.IsNullOrEmpty(userId))
-        {
-            userId = await _auth.GetCurrentUserIdAsync().ConfigureAwait(false);
-        }
+        CancelAndDispose(preLockCts);
 
         await _flushLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            string? userId;
+            CancellationTokenSource? oldCts;
+
+            lock (_stateLock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                userId = _currentCache?.UserId ?? initialUserId;
+                oldCts = AdvanceSessionLocked(createReplacementCts: true);
+                _currentCache = string.IsNullOrEmpty(userId) ? null : new UserDriveCache(userId);
+            }
+
+            CancelAndDispose(oldCts);
+
+            if (string.IsNullOrEmpty(userId))
+            {
+                userId = await _auth.GetCurrentUserIdAsync().ConfigureAwait(false);
+            }
+
             if (!string.IsNullOrEmpty(userId))
             {
                 await _store.DeleteAsync(userId, cancellationToken).ConfigureAwait(false);
@@ -386,10 +404,17 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
             return;
         }
 
-        Task<IReadOnlyList<CachedDrive>> fetchTask = Task.Run(
-            () => ExecuteDriveRefreshAsync(cache, sessionVersion, sessionToken, notifyOnChange: true));
-        _inFlightDriveRefresh = fetchTask;
-        TrackBackgroundTaskLocked(ObserveBackgroundTaskAsync(fetchTask, "drive"));
+        TaskCompletionSource<IReadOnlyList<CachedDrive>> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _inFlightDriveRefresh = tcs.Task;
+        Task bgTask = Task.Run(
+            () => RunDriveRefreshIntoTcsAsync(
+                tcs,
+                cache,
+                sessionVersion,
+                sessionToken,
+                notifyOnChange: true,
+                logBackgroundErrors: true));
+        TrackBackgroundTaskLocked(bgTask);
     }
 
     private void ScheduleBackgroundFolderRefreshLocked(
@@ -405,32 +430,19 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
             return;
         }
 
-        Task<IReadOnlyList<CachedDriveItem>?> fetchTask = Task.Run(
-            () => ExecuteFolderRefreshAsync(
+        TaskCompletionSource<IReadOnlyList<CachedDriveItem>?> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _inFlightFolderFetches[key] = tcs.Task;
+        Task bgTask = Task.Run(
+            () => RunFolderRefreshIntoTcsAsync(
+                tcs,
                 cache,
                 sessionVersion,
                 sessionToken,
                 driveKey,
                 folderItemId,
-                notifyOnChange: true));
-        _inFlightFolderFetches[key] = fetchTask;
-        TrackBackgroundTaskLocked(ObserveBackgroundTaskAsync(fetchTask, "folder"));
-    }
-
-    private static async Task ObserveBackgroundTaskAsync(Task task, string kind)
-    {
-        try
-        {
-            await task.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected on logout, cache clear, or app shutdown.
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"Background {kind} cache update failed: {ex.Message}");
-        }
+                notifyOnChange: true,
+                logBackgroundErrors: true));
+        TrackBackgroundTaskLocked(bgTask);
     }
 
     private void TrackBackgroundTaskLocked(Task task)
@@ -457,6 +469,8 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         CancellationToken callerToken)
     {
         Task<IReadOnlyList<CachedDrive>> sharedTask;
+        TaskCompletionSource<IReadOnlyList<CachedDrive>>? ownerTcs = null;
+
         lock (_stateLock)
         {
             if (_disposed || _sessionVersion != sessionVersion || !ReferenceEquals(_currentCache, targetCache))
@@ -466,13 +480,74 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
 
             if (_inFlightDriveRefresh is null)
             {
-                _inFlightDriveRefresh = ExecuteDriveRefreshAsync(targetCache, sessionVersion, sessionToken, notifyOnChange);
+                ownerTcs = new TaskCompletionSource<IReadOnlyList<CachedDrive>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _inFlightDriveRefresh = ownerTcs.Task;
             }
 
             sharedTask = _inFlightDriveRefresh;
         }
 
+        if (ownerTcs is not null)
+        {
+            _ = RunDriveRefreshIntoTcsAsync(
+                ownerTcs,
+                targetCache,
+                sessionVersion,
+                sessionToken,
+                notifyOnChange,
+                logBackgroundErrors: false);
+        }
+
         return await sharedTask.WaitAsync(callerToken).ConfigureAwait(false);
+    }
+
+    private async Task RunDriveRefreshIntoTcsAsync(
+        TaskCompletionSource<IReadOnlyList<CachedDrive>> tcs,
+        UserDriveCache targetCache,
+        long sessionVersion,
+        CancellationToken sessionToken,
+        bool notifyOnChange,
+        bool logBackgroundErrors)
+    {
+        try
+        {
+            IReadOnlyList<CachedDrive> result = await ExecuteDriveRefreshAsync(
+                    targetCache,
+                    sessionVersion,
+                    sessionToken,
+                    notifyOnChange)
+                .ConfigureAwait(false);
+            ClearInFlightDriveRefresh(sessionVersion, tcs.Task);
+            tcs.TrySetResult(result);
+        }
+        catch (OperationCanceledException) when (sessionToken.IsCancellationRequested)
+        {
+            ClearInFlightDriveRefresh(sessionVersion, tcs.Task);
+            tcs.TrySetResult(Array.Empty<CachedDrive>());
+        }
+        catch (Exception ex)
+        {
+            if (logBackgroundErrors)
+            {
+                Debug.WriteLine($"Background drive cache update failed: {ex.Message}");
+            }
+
+            ClearInFlightDriveRefresh(sessionVersion, tcs.Task);
+            tcs.TrySetException(ex);
+            // Mark observed on the shared task so unobserved-exception hooks don't fire if all callers canceled early.
+            _ = tcs.Task.Exception;
+        }
+    }
+
+    private void ClearInFlightDriveRefresh(long sessionVersion, Task<IReadOnlyList<CachedDrive>> task)
+    {
+        lock (_stateLock)
+        {
+            if (_sessionVersion == sessionVersion && ReferenceEquals(_inFlightDriveRefresh, task))
+            {
+                _inFlightDriveRefresh = null;
+            }
+        }
     }
 
     private async Task<IReadOnlyList<CachedDrive>> ExecuteDriveRefreshAsync(
@@ -481,52 +556,39 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         CancellationToken sessionToken,
         bool notifyOnChange)
     {
-        try
+        if (sessionToken.IsCancellationRequested)
         {
-            List<CachedDrive> fetchedDrives = await FetchDrivesFromGraphAsync(sessionToken).ConfigureAwait(false);
-            DateTimeOffset now = _timeProvider.GetUtcNow();
-
-            List<CachedDrive> snapshot;
-            bool changed;
-            bool committed = false;
-
-            lock (_stateLock)
-            {
-                if (_disposed || _sessionVersion != sessionVersion || !ReferenceEquals(_currentCache, targetCache))
-                {
-                    return Array.Empty<CachedDrive>();
-                }
-
-                List<CachedDrive> previousDrives = targetCache.Drives.Select(d => d.Drive).ToList();
-                changed = !DrivesEqual(previousDrives, fetchedDrives);
-
-                MergeDriveListLocked(targetCache, fetchedDrives, now);
-                _drivesDirty = true;
-                committed = true;
-                snapshot = targetCache.Drives.Select(d => d.Drive.Clone()).ToList();
-            }
-
-            if (committed)
-            {
-                await FlushCoreAsync(sessionVersion, sessionToken).ConfigureAwait(false);
-                if (notifyOnChange && changed && IsCurrentSession(sessionVersion))
-                {
-                    DrivesRefreshed?.Invoke(this, new DrivesRefreshedEventArgs(targetCache.UserId, snapshot));
-                }
-            }
-
-            return snapshot;
+            return Array.Empty<CachedDrive>();
         }
-        finally
+
+        List<CachedDrive> fetchedDrives = await FetchDrivesFromGraphAsync(sessionToken).ConfigureAwait(false);
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+
+        List<CachedDrive> snapshot;
+        bool changed;
+
+        lock (_stateLock)
         {
-            lock (_stateLock)
+            if (_disposed || _sessionVersion != sessionVersion || !ReferenceEquals(_currentCache, targetCache))
             {
-                if (_sessionVersion == sessionVersion)
-                {
-                    _inFlightDriveRefresh = null;
-                }
+                return Array.Empty<CachedDrive>();
             }
+
+            List<CachedDrive> previousDrives = targetCache.Drives.Select(d => d.Drive).ToList();
+            changed = !DrivesEqual(previousDrives, fetchedDrives);
+
+            MergeDriveListLocked(targetCache, fetchedDrives, now);
+            _drivesDirty = true;
+            snapshot = targetCache.Drives.Select(d => d.Drive.Clone()).ToList();
         }
+
+        await FlushCoreAsync(sessionVersion, sessionToken).ConfigureAwait(false);
+        if (notifyOnChange && changed && IsCurrentSession(sessionVersion))
+        {
+            DrivesRefreshed?.Invoke(this, new DrivesRefreshedEventArgs(targetCache.UserId, snapshot));
+        }
+
+        return snapshot;
     }
 
     private async Task<IReadOnlyList<CachedDriveItem>?> RefreshFolderCoreAsync(
@@ -540,6 +602,7 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
     {
         FolderCacheKey key = new(driveKey, folderItemId);
         Task<IReadOnlyList<CachedDriveItem>?> sharedTask;
+        TaskCompletionSource<IReadOnlyList<CachedDriveItem>?>? ownerTcs = null;
 
         lock (_stateLock)
         {
@@ -550,20 +613,86 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
 
             if (!_inFlightFolderFetches.TryGetValue(key, out Task<IReadOnlyList<CachedDriveItem>?>? existing))
             {
-                existing = ExecuteFolderRefreshAsync(
-                    targetCache,
-                    sessionVersion,
-                    sessionToken,
-                    driveKey,
-                    folderItemId,
-                    notifyOnChange);
+                ownerTcs = new TaskCompletionSource<IReadOnlyList<CachedDriveItem>?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                existing = ownerTcs.Task;
                 _inFlightFolderFetches[key] = existing;
             }
 
             sharedTask = existing;
         }
 
+        if (ownerTcs is not null)
+        {
+            _ = RunFolderRefreshIntoTcsAsync(
+                ownerTcs,
+                targetCache,
+                sessionVersion,
+                sessionToken,
+                driveKey,
+                folderItemId,
+                notifyOnChange,
+                logBackgroundErrors: false);
+        }
+
         return await sharedTask.WaitAsync(callerToken).ConfigureAwait(false);
+    }
+
+    private async Task RunFolderRefreshIntoTcsAsync(
+        TaskCompletionSource<IReadOnlyList<CachedDriveItem>?> tcs,
+        UserDriveCache targetCache,
+        long sessionVersion,
+        CancellationToken sessionToken,
+        DriveKey driveKey,
+        string folderItemId,
+        bool notifyOnChange,
+        bool logBackgroundErrors)
+    {
+        FolderCacheKey key = new(driveKey, folderItemId);
+        try
+        {
+            IReadOnlyList<CachedDriveItem>? result = await ExecuteFolderRefreshAsync(
+                    targetCache,
+                    sessionVersion,
+                    sessionToken,
+                    driveKey,
+                    folderItemId,
+                    notifyOnChange)
+                .ConfigureAwait(false);
+            ClearInFlightFolderFetch(sessionVersion, key, tcs.Task);
+            tcs.TrySetResult(result);
+        }
+        catch (OperationCanceledException) when (sessionToken.IsCancellationRequested)
+        {
+            ClearInFlightFolderFetch(sessionVersion, key, tcs.Task);
+            tcs.TrySetResult(null);
+        }
+        catch (Exception ex)
+        {
+            if (logBackgroundErrors)
+            {
+                Debug.WriteLine($"Background folder cache update failed: {ex.Message}");
+            }
+
+            ClearInFlightFolderFetch(sessionVersion, key, tcs.Task);
+            tcs.TrySetException(ex);
+            _ = tcs.Task.Exception;
+        }
+    }
+
+    private void ClearInFlightFolderFetch(
+        long sessionVersion,
+        FolderCacheKey key,
+        Task<IReadOnlyList<CachedDriveItem>?> task)
+    {
+        lock (_stateLock)
+        {
+            if (_sessionVersion == sessionVersion
+                && _inFlightFolderFetches.TryGetValue(key, out Task<IReadOnlyList<CachedDriveItem>?>? current)
+                && ReferenceEquals(current, task))
+            {
+                _inFlightFolderFetches.Remove(key);
+            }
+        }
     }
 
     private async Task<IReadOnlyList<CachedDriveItem>?> ExecuteFolderRefreshAsync(
@@ -574,82 +703,74 @@ public sealed class OneDriveCacheService : IOneDriveCacheService
         string folderItemId,
         bool notifyOnChange)
     {
-        FolderCacheKey key = new(driveKey, folderItemId);
-        try
+        if (sessionToken.IsCancellationRequested)
         {
-            IReadOnlyList<DriveItem>? graphItems = await _graph
-                .GetChildrenOfItemAsync(driveKey.DriveId, folderItemId, sessionToken)
-                .ConfigureAwait(false);
-            if (graphItems is null)
+            return null;
+        }
+
+        FolderCacheKey key = new(driveKey, folderItemId);
+        IReadOnlyList<DriveItem>? graphItems = await _graph
+            .GetChildrenOfItemAsync(driveKey.DriveId, folderItemId, sessionToken)
+            .ConfigureAwait(false);
+        if (graphItems is null)
+        {
+            return null;
+        }
+
+        List<CachedDriveItem> mappedItems = new();
+        foreach (DriveItem graphItem in graphItems)
+        {
+            CachedDriveItem? converted = GraphItemMapper.MapDriveItem(graphItem, folderItemId);
+            if (converted is not null)
+            {
+                mappedItems.Add(converted);
+            }
+        }
+
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        List<CachedDriveItem> snapshot;
+        bool changed;
+
+        lock (_stateLock)
+        {
+            if (_disposed || _sessionVersion != sessionVersion || !ReferenceEquals(_currentCache, targetCache))
             {
                 return null;
             }
 
-            List<CachedDriveItem> mappedItems = new();
-            foreach (DriveItem graphItem in graphItems)
+            CachedDriveData? driveData = FindDriveLocked(targetCache, driveKey);
+            if (driveData is null)
             {
-                CachedDriveItem? converted = GraphItemMapper.MapDriveItem(graphItem, folderItemId);
-                if (converted is not null)
-                {
-                    mappedItems.Add(converted);
-                }
+                return null;
             }
 
-            DateTimeOffset now = _timeProvider.GetUtcNow();
-            List<CachedDriveItem>? snapshot = null;
-            bool changed = false;
+            driveData.Folders.TryGetValue(folderItemId, out CachedFolder? previousFolder);
+            changed = previousFolder is null || !ItemsEqual(previousFolder.Items, mappedItems);
 
-            lock (_stateLock)
+            driveData.Folders[folderItemId] = new CachedFolder
             {
-                if (_disposed || _sessionVersion != sessionVersion || !ReferenceEquals(_currentCache, targetCache))
-                {
-                    return null;
-                }
+                FolderId = folderItemId,
+                CachedAtUtc = now,
+                Items = mappedItems
+            };
 
-                CachedDriveData? driveData = FindDriveLocked(targetCache, driveKey);
-                if (driveData is null)
-                {
-                    return null;
-                }
+            _removedFolders.Remove(key);
+            _dirtyFolders.Add(key);
 
-                driveData.Folders.TryGetValue(folderItemId, out CachedFolder? previousFolder);
-                changed = previousFolder is null || !ItemsEqual(previousFolder.Items, mappedItems);
-
-                driveData.Folders[folderItemId] = new CachedFolder
-                {
-                    FolderId = folderItemId,
-                    CachedAtUtc = now,
-                    Items = mappedItems
-                };
-
-                _removedFolders.Remove(key);
-                _dirtyFolders.Add(key);
-
-                PruneOrphanedSubfoldersLocked(driveData, driveKey, previousFolder, mappedItems);
-                snapshot = mappedItems.Select(i => i.Clone()).ToList();
-            }
-
-            await FlushCoreAsync(sessionVersion, sessionToken).ConfigureAwait(false);
-
-            if (notifyOnChange && changed && IsCurrentSession(sessionVersion))
-            {
-                FolderRefreshed?.Invoke(
-                    this,
-                    new FolderRefreshedEventArgs(targetCache.UserId, driveKey, folderItemId, snapshot));
-            }
-
-            return snapshot;
+            PruneOrphanedSubfoldersLocked(driveData, driveKey, previousFolder, mappedItems);
+            snapshot = mappedItems.Select(i => i.Clone()).ToList();
         }
-        finally
+
+        await FlushCoreAsync(sessionVersion, sessionToken).ConfigureAwait(false);
+
+        if (notifyOnChange && changed && IsCurrentSession(sessionVersion))
         {
-            lock (_stateLock)
-            {
-                if (_sessionVersion == sessionVersion)
-                {
-                    _inFlightFolderFetches.Remove(key);
-                }
-            }
+            FolderRefreshed?.Invoke(
+                this,
+                new FolderRefreshedEventArgs(targetCache.UserId, driveKey, folderItemId, snapshot));
         }
+
+        return snapshot;
     }
 
     private async Task<List<CachedDrive>> FetchDrivesFromGraphAsync(CancellationToken cancellationToken)

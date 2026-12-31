@@ -20,6 +20,7 @@ public class MainPageViewModel : ObservableObject, IDisposable
     private readonly Stack<CachedDriveItem> _folderStack = new();
 
     private bool _hasLoaded;
+    private bool _isPageActive;
     private bool _disposed;
     private bool _suppressDriveSelectionLoad;
     private long _explorerRequestVersion;
@@ -131,6 +132,11 @@ public class MainPageViewModel : ObservableObject, IDisposable
         ToSettingsPageCommand = new RelayCommand(ToSettingsPage);
     }
 
+    public void SetPageActive(bool isActive)
+    {
+        _isPageActive = isActive;
+    }
+
     public async Task EnsureLoadedAsync()
     {
         if (_hasLoaded)
@@ -204,8 +210,13 @@ public class MainPageViewModel : ObservableObject, IDisposable
                 // If the currently open subfolder was deleted on OneDrive, fall back to the drive root.
                 if (refreshedItems is null && !string.Equals(previousFolderId, matchedDrive.Id, StringComparison.Ordinal))
                 {
-                    refreshedItems = await _cacheService.RefreshFolderItemsAsync(matchedDrive, matchedDrive.Id);
-                    targetStack = Array.Empty<CachedDriveItem>();
+                    IReadOnlyList<CachedDriveItem>? rootFallbackItems =
+                        await _cacheService.RefreshFolderItemsAsync(matchedDrive, matchedDrive.Id);
+                    if (rootFallbackItems is not null)
+                    {
+                        refreshedItems = rootFallbackItems;
+                        targetStack = Array.Empty<CachedDriveItem>();
+                    }
                 }
             }
 
@@ -280,12 +291,13 @@ public class MainPageViewModel : ObservableObject, IDisposable
 
     public async Task GetDrivesAsync()
     {
+        long sessionVersion = Volatile.Read(ref _sessionVersion);
         try
         {
             IReadOnlyList<CachedDrive> localDriveList = await _cacheService.GetDrivesAsync();
             _dispatcher.Enqueue(() =>
             {
-                if (!_disposed)
+                if (!_disposed && Volatile.Read(ref _sessionVersion) == sessionVersion)
                 {
                     DriveList = localDriveList.ToList();
                 }
@@ -459,6 +471,11 @@ public class MainPageViewModel : ObservableObject, IDisposable
             _hasLoaded = false;
             ReplaceDrivesWithoutReloadingSelection(null, null);
             ClearExplorerStateLocked();
+
+            if (_isPageActive)
+            {
+                _ = EnsureLoadedAsync();
+            }
         });
     }
 

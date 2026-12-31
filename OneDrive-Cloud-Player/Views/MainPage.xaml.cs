@@ -9,12 +9,16 @@ namespace OneDrive_Cloud_Player.Views
 {
     public sealed partial class MainPage : Page, IDisposable
     {
+        private readonly IServiceScope _scope;
+        private bool _disposed;
+
         public MainPageViewModel ViewModel { get; }
 
         public MainPage()
         {
+            _scope = App.Current.Services.CreateScope();
+            ViewModel = _scope.ServiceProvider.GetRequiredService<MainPageViewModel>();
             InitializeComponent();
-            ViewModel = App.Current.Services.GetRequiredService<MainPageViewModel>();
             DataContext = ViewModel;
         }
 
@@ -37,23 +41,31 @@ namespace OneDrive_Cloud_Player.Views
         protected override void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
+            ViewModel.SetPageActive(true);
             _ = ViewModel.EnsureLoadedAsync();
         }
 
         protected override void OnNavigatingFrom(NavigatingCancelEventArgs e)
         {
             base.OnNavigatingFrom(e);
+            ViewModel.SetPageActive(false);
 
             if (e.SourcePageType == typeof(LoginPage))
             {
-                ViewModel.Dispose();
+                Dispose();
                 ResetPageCache();
             }
         }
 
         public void Dispose()
         {
-            ViewModel.Dispose();
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _scope.Dispose();
         }
 
         private void ResetPageCache()

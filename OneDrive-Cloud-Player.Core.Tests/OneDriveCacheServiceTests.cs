@@ -368,6 +368,115 @@ public class OneDriveCacheServiceTests : IDisposable
         IReadOnlyList<CachedDriveItem>? preserved = await service.GetFolderItemsAsync(drive, "root-1");
         Assert.NotNull(preserved);
         Assert.Equal("v1", Assert.Single(preserved).ItemId);
+
+        // Retrying after a synchronous failure must not replay a poisoned in-flight task.
+        failChildren = false;
+        IReadOnlyList<CachedDriveItem>? retriedDrives = await service.RefreshFolderItemsAsync(drive, "root-1");
+        Assert.NotNull(retriedDrives);
+        Assert.Equal("v1", Assert.Single(retriedDrives).ItemId);
+
+        IReadOnlyList<CachedDrive> refreshedDrives = await service.RefreshDrivesAsync();
+        Assert.Single(refreshedDrives);
+    }
+
+    [Fact]
+    public async Task ResetSession_CancelsInFlightFetchesWithoutLeakingOperationCanceledExceptionToCallers()
+    {
+        TaskCompletionSource folderStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource driveStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool gateDrives = false;
+
+        FakeGraphService graph = new()
+        {
+            RootDriveAsyncFactory = async ct =>
+            {
+                if (!gateDrives)
+                {
+                    return CreateRootDrive("drive-1", "root-1");
+                }
+
+                driveStarted.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return CreateRootDrive("drive-1", "root-1");
+            },
+            ChildrenFactory = async (_, _, ct) =>
+            {
+                folderStarted.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return [CreateVideo("v1", "ep1.mp4")];
+            }
+        };
+
+        using OneDriveCacheService service = CreateService(graph);
+        CachedDrive drive = Assert.Single(await service.GetDrivesAsync());
+
+        // Cancel session while a foreground folder fetch is awaiting Graph.
+        Task<IReadOnlyList<CachedDriveItem>?> folderTask = service.GetFolderItemsAsync(drive, "root-1");
+        await folderStarted.Task;
+        service.ResetSession();
+        Assert.Null(await folderTask);
+
+        // Cancel session while a foreground drive refresh is awaiting Graph.
+        gateDrives = true;
+        Task<IReadOnlyList<CachedDrive>> driveTask = service.RefreshDrivesAsync();
+        await driveStarted.Task;
+        service.ResetSession();
+        Assert.Empty(await driveTask);
+    }
+
+    [Fact]
+    public async Task ClearCurrentUserCacheAsync_WaitsForInFlightFlush_AndLeavesMemoryAndDiskConsistent()
+    {
+        TaskCompletionSource firstFlushEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseFirstFlush = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int writeCount = 0;
+
+        JsonUserCacheStore innerStore = new(_tempDir);
+        GatedCacheStore gatedStore = new(
+            innerStore,
+            onWriteStarting: () =>
+            {
+                if (Interlocked.Increment(ref writeCount) == 1)
+                {
+                    firstFlushEntered.TrySetResult();
+                    return releaseFirstFlush.Task;
+                }
+
+                return Task.CompletedTask;
+            });
+
+        FakeGraphService graph = new()
+        {
+            RootDrive = CreateRootDrive("drive-1", "root-1"),
+            ChildrenFactory = (_, _, _) => Task.FromResult<IReadOnlyList<DriveItem>?>([CreateVideo("v1", "ep1.mp4")])
+        };
+
+        using OneDriveCacheService service = new(
+            graph,
+            new FakeAuthService("user-123"),
+            gatedStore,
+            new OneDriveCacheOptions { StaleAfter = TimeSpan.FromMinutes(5) });
+
+        // Start a cold GetDrivesAsync that blocks inside _flushLock during its first write.
+        Task<IReadOnlyList<CachedDrive>> initialLoadTask = service.GetDrivesAsync();
+        await firstFlushEntered.Task;
+
+        // Start ClearCurrentUserCacheAsync while _flushLock is held, and concurrently trigger a second GetDrivesAsync.
+        Task clearTask = service.ClearCurrentUserCacheAsync();
+        Task<IReadOnlyList<CachedDrive>> concurrentLoadTask = service.GetDrivesAsync();
+
+        // Release the blocked flush so ClearCurrentUserCacheAsync can acquire _flushLock and finish.
+        releaseFirstFlush.SetResult();
+        await Task.WhenAll(initialLoadTask, clearTask, concurrentLoadTask);
+
+        // After ClearCurrentUserCacheAsync completes, the disk file must be deleted and memory must be empty
+        // (no mismatch where memory has drives while disk was wiped).
+        Assert.Null(await innerStore.LoadAsync("user-123"));
+
+        int reloadsAfterClear = 0;
+        graph.OnRootDriveRequested = () => reloadsAfterClear++;
+        await service.GetDrivesAsync();
+        Assert.Equal(1, reloadsAfterClear);
     }
 
     [Fact]
@@ -571,10 +680,31 @@ public class OneDriveCacheServiceTests : IDisposable
         public Task SignOutAsync() => Task.CompletedTask;
     }
 
+    private sealed class GatedCacheStore(
+        IUserCacheStore inner,
+        Func<Task> onWriteStarting) : IUserCacheStore
+    {
+        public Task<UserDriveCache?> LoadAsync(string userId, CancellationToken cancellationToken = default)
+            => inner.LoadAsync(userId, cancellationToken);
+
+        public async Task ReadModifyWriteAsync(
+            string userId,
+            Func<UserDriveCache?, UserDriveCache?> transform,
+            CancellationToken cancellationToken = default)
+        {
+            await onWriteStarting().ConfigureAwait(false);
+            await inner.ReadModifyWriteAsync(userId, transform, cancellationToken).ConfigureAwait(false);
+        }
+
+        public Task DeleteAsync(string userId, CancellationToken cancellationToken = default)
+            => inner.DeleteAsync(userId, cancellationToken);
+    }
+
     private sealed class FakeGraphService : IGraphService
     {
         public DriveItem? RootDrive { get; set; } = CreateRootDrive("drive-1", "root-1");
         public Func<DriveItem?>? RootDriveFactory { get; set; }
+        public Func<CancellationToken, Task<DriveItem?>>? RootDriveAsyncFactory { get; set; }
         public Action? OnRootDriveRequested { get; set; }
         public IReadOnlyList<DriveItem> SharedDrives { get; set; } = Array.Empty<DriveItem>();
         public Func<string, string, CancellationToken, Task<IReadOnlyList<DriveItem>?>>? ChildrenFactory { get; set; }
@@ -596,6 +726,11 @@ public class OneDriveCacheServiceTests : IDisposable
         public Task<DriveItem?> GetUserRootDriveAsync(CancellationToken cancellationToken = default)
         {
             OnRootDriveRequested?.Invoke();
+            if (RootDriveAsyncFactory is not null)
+            {
+                return RootDriveAsyncFactory(cancellationToken);
+            }
+
             return Task.FromResult(RootDriveFactory is not null ? RootDriveFactory() : RootDrive);
         }
 

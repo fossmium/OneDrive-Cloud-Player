@@ -304,6 +304,94 @@ public class MainPageViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task ReloadCommand_PreservesFolderStackAndParentNavigation_WhenBothFolderAndRootFallbackFail()
+    {
+        bool failChildren = false;
+
+        FakeGraphService graph = new()
+        {
+            RootDrive = CreateRootDrive("drive-1", "root-1"),
+            ChildrenFactory = (_, itemId) =>
+            {
+                if (failChildren)
+                {
+                    return Task.FromResult<IReadOnlyList<DriveItem>?>(null);
+                }
+
+                return itemId switch
+                {
+                    "root-1" => Task.FromResult<IReadOnlyList<DriveItem>?>([CreateFolder("folder-1", "Season 1")]),
+                    "folder-1" => Task.FromResult<IReadOnlyList<DriveItem>?>([CreateVideo("v1", "ep1.mp4")]),
+                    _ => Task.FromResult<IReadOnlyList<DriveItem>?>(Array.Empty<DriveItem>())
+                };
+            }
+        };
+
+        (MainPageViewModel vm, _, _, OneDriveCacheService cacheService) = await CreateViewModelAsync(graph);
+        using (vm)
+        using (cacheService)
+        {
+            await vm.EnsureLoadedAsync();
+            vm.SelectedDriveFolder = Assert.Single(vm.DriveList!);
+            await WaitUntilAsync(() => vm.ExplorerItemsList is [{ ItemId: "folder-1" }]);
+
+            vm.SelectedExplorerItem = vm.ExplorerItemsList![0];
+            await vm.GetChildrenFromItemAsync();
+            Assert.Equal("folder-1", vm.ParentItem?.ItemId);
+
+            // Simulate transient failure for both subfolder and drive root during Reload.
+            failChildren = true;
+            await vm.ReloadCommand.ExecuteAsync(null);
+
+            Assert.Equal("folder-1", vm.ParentItem?.ItemId);
+            Assert.Equal(["v1"], vm.ExplorerItemsList!.Select(i => i.ItemId).ToArray());
+
+            // Parent navigation must still work because the folder stack was preserved.
+            failChildren = false;
+            await vm.ToParentFolderCommand.ExecuteAsync(null);
+            Assert.Null(vm.ParentItem);
+            Assert.Equal(["folder-1"], vm.ExplorerItemsList!.Select(i => i.ItemId).ToArray());
+        }
+    }
+
+    [Fact]
+    public async Task GetDrivesAsync_DiscardsStaleResultAfterLogout_AndCacheClearedReloadsWhenPageIsActive()
+    {
+        TaskCompletionSource<DriveItem?> rootGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool useGate = true;
+
+        FakeGraphService graph = new()
+        {
+            RootDriveAsyncFactory = () => useGate
+                ? rootGate.Task
+                : Task.FromResult<DriveItem?>(CreateRootDrive("drive-1", "root-1"))
+        };
+
+        (MainPageViewModel vm, _, _, OneDriveCacheService cacheService) = await CreateViewModelAsync(graph);
+        using (vm)
+        using (cacheService)
+        {
+            // Start GetDrivesAsync, then log out before it completes; late result must not populate DriveList.
+            Task getDrivesTask = vm.GetDrivesAsync();
+            await vm.LogoutCommand.ExecuteAsync(null);
+
+            rootGate.SetResult(CreateRootDrive("drive-stale", "root-stale"));
+            await getDrivesTask;
+            Assert.Null(vm.DriveList);
+
+            // When MainPage is active and CacheCleared fires, it must reload instead of staying blank.
+            useGate = false;
+            await cacheService.InitializeAsync();
+            vm.SetPageActive(true);
+            await vm.EnsureLoadedAsync();
+            Assert.Single(vm.DriveList!);
+
+            await cacheService.ClearCurrentUserCacheAsync();
+            await WaitUntilAsync(() => vm.DriveList is [{ DriveId: "drive-1" }]);
+        }
+    }
+
+    [Fact]
     public async Task LoadUserInformationAsync_FallsBackToDisplayName_AndHandlesMissingPhoto()
     {
         FakeGraphService graph = new()
@@ -456,6 +544,7 @@ public class MainPageViewModelTests : IDisposable
         public User? CurrentUser { get; set; }
         public Stream? OwnerPhotoStream { get; set; }
         public DriveItem? RootDrive { get; set; } = CreateRootDrive("drive-1", "root-1");
+        public Func<Task<DriveItem?>>? RootDriveAsyncFactory { get; set; }
         public IReadOnlyList<DriveItem> SharedDrives { get; set; } = Array.Empty<DriveItem>();
         public Func<string, string, Task<IReadOnlyList<DriveItem>?>>? ChildrenFactory { get; set; }
 
@@ -465,7 +554,8 @@ public class MainPageViewModelTests : IDisposable
             => ChildrenFactory is not null
                 ? ChildrenFactory(driveId, itemId)
                 : Task.FromResult<IReadOnlyList<DriveItem>?>(null);
-        public Task<DriveItem?> GetUserRootDriveAsync(CancellationToken cancellationToken = default) => Task.FromResult(RootDrive);
+        public Task<DriveItem?> GetUserRootDriveAsync(CancellationToken cancellationToken = default)
+            => RootDriveAsyncFactory is not null ? RootDriveAsyncFactory() : Task.FromResult(RootDrive);
         public Task<IReadOnlyList<DriveItem>> GetSharedDrivesAsync(CancellationToken cancellationToken = default) => Task.FromResult(SharedDrives);
         public Task<Stream?> GetOneDriveOwnerPhotoAsync(CancellationToken cancellationToken = default) => Task.FromResult(OwnerPhotoStream);
         public Task<DriveItem?> GetItemInformationAsync(string driveId, string itemId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
