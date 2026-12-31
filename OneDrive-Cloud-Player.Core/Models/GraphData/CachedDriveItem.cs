@@ -43,4 +43,25 @@ public class CachedDriveItem
 
     [JsonPropertyName("mimeType")]
     public string? MimeType { get; set; }
+
+    internal CachedDriveItem Clone() => new()
+    {
+        ItemId = ItemId,
+        ParentItemId = ParentItemId,
+        IsFolder = IsFolder,
+        Name = Name,
+        Size = Size,
+        ChildCount = ChildCount,
+        MimeType = MimeType
+    };
+
+    internal bool ContentEquals(CachedDriveItem? other)
+        => other is not null
+           && string.Equals(ItemId, other.ItemId, StringComparison.Ordinal)
+           && string.Equals(ParentItemId, other.ParentItemId, StringComparison.Ordinal)
+           && IsFolder == other.IsFolder
+           && string.Equals(Name, other.Name, StringComparison.Ordinal)
+           && Size == other.Size
+           && ChildCount == other.ChildCount
+           && string.Equals(MimeType, other.MimeType, StringComparison.Ordinal);
 }

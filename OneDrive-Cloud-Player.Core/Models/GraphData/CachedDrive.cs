@@ -10,7 +10,6 @@ public class CachedDrive
     private string _driveId = string.Empty;
     private string _id = string.Empty;
     private string _driveName = string.Empty;
-    private List<CachedDriveItem> _itemList = new();
 
     [JsonPropertyName("driveId")]
     public string DriveId
@@ -42,10 +41,22 @@ public class CachedDrive
     [JsonPropertyName("childrenCount")]
     public int? ChildrenCount { get; set; }
 
-    [JsonPropertyName("items")]
-    public List<CachedDriveItem> ItemList
+    internal CachedDrive Clone() => new()
     {
-        get => _itemList;
-        set => _itemList = value ?? new List<CachedDriveItem>();
-    }
+        DriveId = DriveId,
+        Id = Id,
+        DriveName = DriveName,
+        OwnerName = OwnerName,
+        IsSharedFolder = IsSharedFolder,
+        ChildrenCount = ChildrenCount
+    };
+
+    internal bool MetadataEquals(CachedDrive? other)
+        => other is not null
+           && string.Equals(DriveId, other.DriveId, StringComparison.Ordinal)
+           && string.Equals(Id, other.Id, StringComparison.Ordinal)
+           && string.Equals(DriveName, other.DriveName, StringComparison.Ordinal)
+           && string.Equals(OwnerName, other.OwnerName, StringComparison.Ordinal)
+           && IsSharedFolder == other.IsSharedFolder
+           && ChildrenCount == other.ChildrenCount;
 }

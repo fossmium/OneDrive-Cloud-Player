@@ -37,7 +37,6 @@ namespace OneDrive_Cloud_Player
             services.AddSingleton<IAppInfoService, WinUiAppInfoService>();
 
             // Core cross-platform services
-            services.AddSingleton<JsonHandler>(_ => new JsonHandler());
             services.AddSingleton<ISettingsService>(_ => new JsonSettingsService(legacySettingsProvider: LegacyUwpSettingsImporter.TryRead));
             services.AddSingleton<IMediaSessionState, MediaSessionState>();
             services.AddSingleton<IGraphAuthService>(sp => new GraphAuthHelper(
@@ -54,7 +53,9 @@ namespace OneDrive_Cloud_Player
                         .WithBroker(brokerOptions);
                 }));
             services.AddSingleton<IGraphService, GraphHelper>();
-            services.AddSingleton<CacheHelper>();
+            services.AddSingleton<IUserCacheStore>(_ => new JsonUserCacheStore());
+            services.AddSingleton<OneDriveCacheOptions>();
+            services.AddSingleton<IOneDriveCacheService, OneDriveCacheService>();
 
             // Scoped per VideoPlayerPage instance so the page and ViewModel share the exact playback backend
             services.AddScoped<WinUiLibVlcPlaybackService>();
@@ -79,14 +80,14 @@ namespace OneDrive_Cloud_Player
             MainWindow.Activate();
 
             IGraphAuthService authService = Services.GetRequiredService<IGraphAuthService>();
-            CacheHelper cacheHelper = Services.GetRequiredService<CacheHelper>();
+            IOneDriveCacheService cacheService = Services.GetRequiredService<IOneDriveCacheService>();
             INavigationService navigationService = Services.GetRequiredService<INavigationService>();
 
             try
             {
                 if (await authService.IsLoggedInAsync())
                 {
-                    await cacheHelper.InitializeAsync(hasAlreadyLoggedIn: false);
+                    await cacheService.InitializeAsync();
                     navigationService.Navigate(AppPage.Main);
                 }
                 else
@@ -113,10 +114,12 @@ namespace OneDrive_Cloud_Player
                 ISettingsService settingsService = Services.GetRequiredService<ISettingsService>();
                 settingsService.Flush();
 
-                CacheHelper cacheHelper = Services.GetRequiredService<CacheHelper>();
-                if (cacheHelper.HasCacheEntries)
+                IOneDriveCacheService cacheService = Services.GetRequiredService<IOneDriveCacheService>();
+                cacheService.FlushAsync().GetAwaiter().GetResult();
+
+                if (Services is IDisposable disposableServices)
                 {
-                    cacheHelper.WriteGraphCacheAsync().GetAwaiter().GetResult();
+                    disposableServices.Dispose();
                 }
             }
             catch (Exception ex)

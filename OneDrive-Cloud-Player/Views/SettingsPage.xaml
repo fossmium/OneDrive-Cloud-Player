@@ -29,72 +29,101 @@
                         Command="{Binding ToMainPageCommand}"/>
             </Grid>
 
-            <Grid Grid.Row="1" Padding="20,0,20,0">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                </Grid.RowDefinitions>
-
-                <!--Title-->
-                <Grid Grid.Row="0">
-                    <TextBlock Text="Settings" FontSize="40"/>
-                </Grid>
-
-                <Grid Grid.Row="1">
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <Grid Padding="20,0,20,24">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <TextBlock FontSize="25" Margin="0,20,0,10" Text="Playback"/>
-                    <Grid Grid.Row="1" Margin="0,0,0,10">
+
+                    <!--Title-->
+                    <Grid Grid.Row="0">
+                        <TextBlock Text="Settings" FontSize="40"/>
+                    </Grid>
+
+                    <Grid Grid.Row="1">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <TextBlock Grid.Row="0" Text="Display default subtitle stream"/>
-                        <ToggleSwitch Grid.Row="1" IsOn="{Binding ShowDefaultSubtitles, Mode=TwoWay}"/>
+                        <TextBlock FontSize="25" Margin="0,20,0,10" Text="Playback"/>
+                        <Grid Grid.Row="1" Margin="0,0,0,10">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Text="Display default subtitle stream"/>
+                            <ToggleSwitch Grid.Row="1" IsOn="{Binding ShowDefaultSubtitles, Mode=TwoWay}"/>
+                        </Grid>
                     </Grid>
-                </Grid>
 
-                <!--About-->
-                <Grid Grid.Row="2">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-                    <Grid Grid.Row="0">
-                        <TextBlock FontSize="25" Margin="0,30,0,10">
-                            <Run Text="About"/>
-                            <Run Text="{Binding PackageDisplayName}"/>
-                        </TextBlock>
-                    </Grid>
-                    <Grid Grid.Row="1" Margin="0,0,0,5">
-                        <TextBlock>
-                            <Run Text="Version:"/>
-                            <Run Text="{Binding AppVersion, Mode=OneTime}"/>
-                        </TextBlock>
-                    </Grid>
+                    <!--Cache-->
                     <Grid Grid.Row="2">
-                        <HyperlinkButton Command="{Binding DisplayWhatsNewDialogCommand}">
-                            <TextBlock Text="What's new?" />
-                        </HyperlinkButton>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0" FontSize="25" Margin="0,20,0,10" Text="Cache"/>
+                        <TextBlock
+                            Grid.Row="1"
+                            Text="Clear cached OneDrive drives and folder listings to force a fresh reload."
+                            Opacity="0.8"
+                            TextWrapping="Wrap"
+                            Margin="0,0,0,10"/>
+                        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="12">
+                            <Button
+                                Content="Clear cache"
+                                Command="{Binding ClearCacheCommand}"
+                                IsEnabled="{Binding IsClearCacheEnabled}"/>
+                            <TextBlock
+                                Text="{Binding CacheStatusMessage}"
+                                VerticalAlignment="Center"
+                                Opacity="0.8"/>
+                        </StackPanel>
                     </Grid>
+
+                    <!--About-->
                     <Grid Grid.Row="3">
-                        <HyperlinkButton NavigateUri="https://github.com/fossmium/OneDrive-Cloud-Player/issues">
-                            <TextBlock Text="GitHub Issue Tracker" />
-                        </HyperlinkButton>
-                    </Grid>
-                    <Grid Grid.Row="4">
-                        <HyperlinkButton NavigateUri="https://github.com/fossmium/OneDrive-Cloud-Player/blob/master/LICENSE">
-                            <TextBlock Text="License" />
-                        </HyperlinkButton>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0">
+                            <TextBlock FontSize="25" Margin="0,30,0,10">
+                                <Run Text="About"/>
+                                <Run Text="{Binding PackageDisplayName}"/>
+                            </TextBlock>
+                        </Grid>
+                        <Grid Grid.Row="1" Margin="0,0,0,5">
+                            <TextBlock>
+                                <Run Text="Version:"/>
+                                <Run Text="{Binding AppVersion, Mode=OneTime}"/>
+                            </TextBlock>
+                        </Grid>
+                        <Grid Grid.Row="2">
+                            <HyperlinkButton Command="{Binding DisplayWhatsNewDialogCommand}">
+                                <TextBlock Text="What's new?" />
+                            </HyperlinkButton>
+                        </Grid>
+                        <Grid Grid.Row="3">
+                            <HyperlinkButton NavigateUri="https://github.com/fossmium/OneDrive-Cloud-Player/issues">
+                                <TextBlock Text="GitHub Issue Tracker" />
+                            </HyperlinkButton>
+                        </Grid>
+                        <Grid Grid.Row="4">
+                            <HyperlinkButton NavigateUri="https://github.com/fossmium/OneDrive-Cloud-Player/blob/master/LICENSE">
+                                <TextBlock Text="License" />
+                            </HyperlinkButton>
+                        </Grid>
                     </Grid>
                 </Grid>
-            </Grid>
+            </ScrollViewer>
         </Grid>
 
         <Grid.Background>

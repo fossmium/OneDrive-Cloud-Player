@@ -1,3 +1,4 @@
+using System;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -6,7 +7,7 @@ using OneDrive_Cloud_Player.Core.ViewModels;
 
 namespace OneDrive_Cloud_Player.Views
 {
-    public sealed partial class MainPage : Page
+    public sealed partial class MainPage : Page, IDisposable
     {
         public MainPageViewModel ViewModel { get; }
 
@@ -45,8 +46,14 @@ namespace OneDrive_Cloud_Player.Views
 
             if (e.SourcePageType == typeof(LoginPage))
             {
+                ViewModel.Dispose();
                 ResetPageCache();
             }
+        }
+
+        public void Dispose()
+        {
+            ViewModel.Dispose();
         }
 
         private void ResetPageCache()
